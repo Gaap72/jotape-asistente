@@ -177,6 +177,127 @@ def open_folder(consulta: str) -> Path:
     return ruta
 
 
+# ------------------------------------------------------------------- ventanas
+SYSTEM_WINDOWS = ("program manager", "windows input experience", "nvidia geforce overlay", "status",
+                  "configuración", "microsoft text input application")
+WINDOW_ACTIONS = ("enfocar", "minimizar", "maximizar", "restaurar", "cerrar")
+
+
+def list_windows() -> List[str]:
+    """Títulos de las ventanas abiertas que una persona reconocería."""
+    import pygetwindow as gw
+
+    titulos = []
+    for w in gw.getAllWindows():
+        t = (w.title or "").strip()
+        if t and w.visible and _norm(t) not in {_norm(s) for s in SYSTEM_WINDOWS} and t not in titulos:
+            titulos.append(t)
+    return titulos
+
+
+def find_window(consulta: str):
+    """La ventana cuyo título mejor coincide («chrome», «antigravity», «teams»). None si ninguna."""
+    import pygetwindow as gw
+
+    q = _norm(consulta)
+    mejor, puntos_mejor = None, 0.0
+    for w in gw.getAllWindows():
+        t = (w.title or "").strip()
+        if not t or not w.visible or _norm(t) in {_norm(s) for s in SYSTEM_WINDOWS}:
+            continue
+        n = _norm(t)
+        if q in n.split() or n.startswith(q):
+            puntos = 1.0
+        elif q in n:
+            puntos = 0.9
+        else:
+            # El nombre de la app suele ir al final del título: «main.py - Antigravity».
+            # Se parte el título ORIGINAL (al normalizar desaparecen los guiones) y se comparan
+            # también sus palabras sueltas («antigraviti» ~ «antigravity»).
+            partes = [_norm(p) for p in re.split(r"[-|—–:]", t) if _norm(p)]
+            puntos = max(difflib.SequenceMatcher(None, q, parte).ratio() for parte in partes + n.split())
+        if puntos > puntos_mejor:
+            mejor, puntos_mejor = w, puntos
+    return mejor if puntos_mejor >= 0.7 else None
+
+
+def window_action(accion: str, consulta: str = "") -> str:
+    """Enfoca, minimiza, maximiza, restaura o cierra una ventana (sin nombre = la activa)."""
+    import pygetwindow as gw
+
+    if accion not in WINDOW_ACTIONS:
+        raise ValueError(f"Acción de ventana desconocida '{accion}'. Válidas: {', '.join(WINDOW_ACTIONS)}.")
+    ventana = find_window(consulta) if consulta else gw.getActiveWindow()
+    if ventana is None:
+        raise LookupError(f"No encontré ninguna ventana abierta parecida a '{consulta}'.")
+    titulo = ventana.title
+    if accion == "enfocar":
+        if ventana.isMinimized:
+            ventana.restore()
+        try:
+            ventana.activate()
+        except Exception:
+            # Windows a veces niega el foco a otro proceso: minimizar y restaurar lo trae al frente.
+            ventana.minimize()
+            ventana.restore()
+    elif accion == "minimizar":
+        ventana.minimize()
+    elif accion == "maximizar":
+        ventana.maximize()
+    elif accion == "restaurar":
+        ventana.restore()
+    else:
+        ventana.close()
+    logger.info("Ventana %s: %s", accion, titulo)
+    return titulo
+
+
+# --------------------------------------------------------------------- atajos
+SHORTCUTS: Dict[str, str] = {
+    "guarda": "ctrl+s", "guardar": "ctrl+s", "copia": "ctrl+c", "copiar": "ctrl+c", "pega": "ctrl+v", "pegar": "ctrl+v",
+    "corta": "ctrl+x", "deshaz": "ctrl+z", "deshacer": "ctrl+z", "rehaz": "ctrl+y", "selecciona todo": "ctrl+a",
+    "busca en la pagina": "ctrl+f", "nueva pestana": "ctrl+t", "cierra la pestana": "ctrl+w", "siguiente pestana": "ctrl+tab",
+    "pestana anterior": "ctrl+shift+tab", "recarga": "f5", "actualiza": "f5", "pantalla completa": "f11",
+    "muestra el escritorio": "windows+d", "muestrame el escritorio": "windows+d", "ve al escritorio": "windows+d",
+    "cambia de ventana": "alt+tab", "captura de pantalla": "windows+shift+s",
+    "sube el volumen": "volume up", "baja el volumen": "volume down", "silencia": "volume mute", "quita el silencio": "volume mute",
+    "pausa": "play/pause media", "reproduce": "play/pause media", "siguiente cancion": "next track",
+    "cancion anterior": "previous track", "acerca": "ctrl+plus", "aleja": "ctrl+minus",
+}
+VOLUME_REPEAT = 5  # cada «sube el volumen» = 5 pasos (10 %)
+RISKY_KEYS = ("alt+f4", "ctrl+w", "ctrl+q", "ctrl+shift+w", "shift+delete", "delete", "ctrl+shift+delete", "windows+l")
+
+
+SHORTCUT_EXTRA_WORDS = 2  # «guarda el archivo» = «guarda» + 2 palabras de relleno
+
+
+def resolve_shortcut(texto: str, strict: bool = False) -> Optional[str]:
+    """
+    «guarda el archivo» -> 'ctrl+s'. None si no es un atajo conocido.
+    strict: la frase debe ser casi solo el atajo; así «reproduce música en YouTube»
+    no se confunde con la tecla de reproducir.
+    """
+    plano = _norm(texto)
+    palabras = len(plano.split())
+    for frase in sorted(SHORTCUTS, key=len, reverse=True):  # las frases largas primero («cierra la pestaña»)
+        if re.search(rf"\b{re.escape(frase)}\b", plano):
+            if strict and palabras > len(frase.split()) + SHORTCUT_EXTRA_WORDS:
+                return None
+            return SHORTCUTS[frase]
+    return None
+
+
+def press_keys(atajo: str) -> str:
+    import keyboard
+
+    atajo = atajo.strip().lower()
+    repeticiones = VOLUME_REPEAT if atajo in ("volume up", "volume down") else 1
+    for _ in range(repeticiones):
+        keyboard.send(atajo)
+    logger.info("Teclas: %s ×%d", atajo, repeticiones)
+    return atajo
+
+
 def active_window_title() -> str:
     try:
         user32 = ctypes.windll.user32  # type: ignore[attr-defined]

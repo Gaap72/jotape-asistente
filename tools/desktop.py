@@ -42,6 +42,61 @@ def listar_aplicaciones(filtro: str = "") -> List[str]:
     return sorted(desktop.app_index())
 
 
+def _confirm_ventana(args: Dict[str, Any]) -> Optional[str]:
+    if str(args.get("accion", "")).lower() == "cerrar":
+        nombre = args.get("nombre") or desktop.active_window_title() or "la ventana activa"
+        return f"Cerrar la ventana '{nombre}' (si hay cambios sin guardar, podrían perderse)"
+    return None
+
+
+def _confirm_atajo(args: Dict[str, Any]) -> Optional[str]:
+    atajo = str(args.get("atajo", "")).strip().lower()
+    if atajo in desktop.RISKY_KEYS:
+        return f"Pulsar {atajo} en '{desktop.active_window_title() or 'la ventana activa'}' (puede cerrar o borrar algo)"
+    return None
+
+
+@tool
+def leer_pantalla(toda: bool = False) -> str:
+    """Lee el texto que se ve en la ventana activa (o en toda la pantalla) con el OCR de Windows. Úsala para ver un error, un mensaje o un documento abierto.
+
+    Args:
+        toda: true para leer todas las pantallas en vez de solo la ventana activa.
+    """
+    from core.screen import read_screen
+
+    texto = read_screen(whole_screen=toda)
+    return texto or "No se encontró texto legible en la pantalla."
+
+
+@tool
+def listar_ventanas() -> List[str]:
+    """Lista las ventanas abiertas (sus títulos)."""
+    return desktop.list_windows()
+
+
+@tool(confirm=_confirm_ventana)
+def ventana(accion: str, nombre: str = "") -> str:
+    """Controla una ventana abierta: la trae al frente, la minimiza, maximiza, restaura o cierra.
+
+    Args:
+        accion: enfocar, minimizar, maximizar, restaurar o cerrar.
+        nombre: Parte del título de la ventana ('Chrome', 'Teams'); vacío = la ventana activa.
+    """
+    titulo = desktop.window_action(accion.strip().lower(), nombre)
+    return f"Ventana '{titulo}': {accion} hecho."
+
+
+@tool(confirm=_confirm_atajo)
+def pulsar_atajo(atajo: str) -> str:
+    """Pulsa un atajo de teclado en la ventana activa, p. ej. 'ctrl+s' (guardar), 'ctrl+z' (deshacer), 'alt+tab', 'volume up', 'play/pause media'.
+
+    Args:
+        atajo: Teclas unidas con '+', o una tecla multimedia (volume up, volume down, volume mute, next track).
+    """
+    return f"Pulsado {desktop.press_keys(atajo)}."
+
+
 @tool(confirm=_confirm_escribir)
 def escribir_texto(texto: str, enter: bool = False) -> str:
     """Escribe texto en la ventana que está activa (editor, navegador, chat...), como si se tecleara.

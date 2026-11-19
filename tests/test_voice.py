@@ -151,6 +151,7 @@ class FakeTTS:
 def asistente(textos):
     va = VoiceAssistant.__new__(VoiceAssistant)
     va.mic, va.stt, va.tts = FakeMic(len(textos)), FakeSTT(textos), FakeTTS()
+    va.wake_stt = va.stt  # una sola etapa en los tests de flujo
     va._calibrado = True
     return va
 
@@ -286,3 +287,30 @@ def test_variantes_con_oye_pegado(monkeypatch, texto, orden):
 def test_sin_falsos_positivos_con_oye(monkeypatch, texto):
     monkeypatch.setattr(settings, "voice_wake_aliases", ["JP", "jota pe"])
     assert find_wake_word(texto)[0] is False
+
+
+
+class STTFijo:
+    def __init__(self, texto):
+        self.texto = texto
+
+    def transcribe(self, audio):
+        return self.texto
+
+
+@pytest.mark.parametrize(
+    "rapido, completo, orden",
+    [
+        # Etapa 2 con el nombre bien escrito: se usa su orden (mejor vocabulario).
+        ("JP, sube los cambios.", "JotaPe, sube los cambios.", "sube los cambios."),
+        # El modelo grande escribió mal el nombre: se quita la palabra que ocupaba.
+        ("JP, cambia a Chrome.", "Kotapé, cambia a Chrome.", "cambia a Chrome."),
+        # El modelo grande se comió el nombre: el texto ya es la orden.
+        ("JotaPe, lee la pantalla.", "Lee la pantalla.", "Lee la pantalla."),
+        ("Oye JP, abre el bloc de notas", "Ollap abre el Bloc de notas.", "abre el Bloc de notas."),
+    ],
+)
+def test_dos_etapas_extrae_la_orden(rapido, completo, orden):
+    va = VoiceAssistant.__new__(VoiceAssistant)
+    va.wake_stt, va.stt = STTFijo(rapido), STTFijo(completo)
+    assert va._command_text(np.zeros(10, dtype=np.float32), rapido) == orden

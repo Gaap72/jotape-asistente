@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JotaPe</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --line: #e3e6ea; --text: #1d2228; --muted: #667080;
+    --accent: #2563eb; --accent-soft: #e8efff; --user: #eef2ff; --tool: #fff7e8; --tool-line: #f0d9a8;
+    --ok: #15803d; --bad: #b91c1c; --code: #f1f3f6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111418; --panel: #181c21; --line: #2a3038; --text: #e6e9ee; --muted: #9aa4b2;
+      --accent: #6b9bff; --accent-soft: #1d2a44; --user: #1c2438; --tool: #2a2416; --tool-line: #5b4a22;
+      --ok: #4ade80; --bad: #f87171; --code: #20252c;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--text);
+         font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .logo { width: 32px; height: 32px; border-radius: 50%; background: #22a05a; color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 13px; }
+  header h1 { font-size: 16px; margin: 0; }
+  .meta { color: var(--muted); font-size: 13px; margin-left: auto; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  main { flex: 1; display: flex; min-height: 0; }
+  aside { width: 300px; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  .tabs { display: flex; border-bottom: 1px solid var(--line); }
+  .tabs button { flex: 1; border: 0; border-radius: 0; padding: 10px; background: transparent; color: var(--muted); }
+  .tabs button.active { color: var(--text); box-shadow: inset 0 -2px var(--accent); }
+  .search { margin: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
+  .list { overflow-y: auto; flex: 1; padding: 0 6px 10px; }
+  .item { padding: 8px 10px; border-radius: 8px; cursor: pointer; display: flex; gap: 6px; align-items: flex-start; }
+  .item:hover { background: var(--bg); }
+  .item .t { flex: 1; min-width: 0; }
+  .item .t b { display: block; font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item .t small { color: var(--muted); font-size: 12px; display: block; overflow: hidden; text-overflow: ellipsis; }
+  .item .x { border: 0; padding: 0 6px; color: var(--muted); background: transparent; visibility: hidden; }
+  .item:hover .x { visibility: visible; }
+  .empty { color: var(--muted); padding: 16px; font-size: 14px; }
+  section.chat { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  #mensajes { flex: 1; overflow-y: auto; padding: 24px max(16px, calc(50% - 380px)); }
+  .msg { margin: 0 0 14px; padding: 10px 14px; border-radius: 12px; max-width: 100%; overflow-wrap: anywhere; }
+  .msg.user { background: var(--user); margin-left: 15%; }
+  .msg.assistant { background: var(--panel); border: 1px solid var(--line); }
+  .msg.tool { background: var(--tool); border: 1px dashed var(--tool-line); font-size: 13px; color: var(--muted); padding: 6px 12px; }
+  .msg.error { border: 1px solid var(--bad); color: var(--bad); background: var(--panel); }
+  .msg pre { background: var(--code); padding: 10px; border-radius: 8px; overflow-x: auto; font-size: 13px; }
+  .msg code { background: var(--code); padding: 1px 4px; border-radius: 4px; font-size: 13px; }
+  .msg pre code { background: none; padding: 0; }
+  .msg p { margin: 0 0 8px; } .msg p:last-child { margin: 0; }
+  .welcome { color: var(--muted); text-align: center; margin-top: 12vh; }
+  .welcome b { color: var(--text); font-size: 20px; display: block; margin-bottom: 6px; }
+  form { display: flex; gap: 8px; padding: 12px max(16px, calc(50% - 380px)); border-top: 1px solid var(--line); background: var(--panel); }
+  textarea { flex: 1; resize: none; min-height: 44px; max-height: 200px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;
+             background: var(--bg); color: var(--text); font: inherit; }
+  dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); max-width: 460px; }
+  dialog::backdrop { background: rgba(0,0,0,.4); }
+  dialog .acciones { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+  @media (max-width: 760px) { aside { display: none; } .msg.user { margin-left: 0; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">JP</div>
+  <h1>JotaPe</h1>
+  <span class="meta" id="meta">conectando…</span>
+  <button id="nuevo" title="Empieza una conversación nueva (la actual queda en el historial)">Nuevo chat</button>
+</header>
+<main>
+  <aside>
+    <div class="tabs"><button class="active" data-tab="historial">Historial</button><button data-tab="memoria">Memoria</button></div>
+    <input class="search" id="buscar" placeholder="Buscar en los chats…">
+    <div class="list" id="lista"></div>
+  </aside>
+  <section class="chat">
+    <div id="mensajes"></div>
+    <form id="form">
+      <textarea id="texto" rows="1" placeholder="Escribe a JotaPe… (Enter envía, Shift+Enter nueva línea)" autofocus></textarea>
+      <button type="button" id="cancelar" disabled>Cancelar</button>
+      <button class="primary" id="enviar">Enviar</button>
+    </form>
+  </section>
+</main>
+<dialog id="permiso">
+  <strong>JotaPe necesita tu permiso</strong>
+  <p id="permiso-texto"></p>
+  <div class="acciones"><button id="no">No</button><button class="primary" id="si">Permitir</button></div>
+</dialog>
+<script>
+const $ = (id) => document.getElementById(id);
+const H = { "Content-Type": "application/json", "X-JotaPe": "1" };
+let tab = "historial", ocupado = false, permisoId = null;
+
+const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function md(texto) {
+  const bloques = [];
+  let t = esc(texto).replace(/```[\w-]*\n?([\s\S]*?)```/g, (_, c) => { bloques.push(c); return `\u0000${bloques.length - 1}\u0000`; });
+  t = t.replace(/`([^`\n]+)`/g, "<code>$1</code>")
+       .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+       .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+       .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+  t = t.split(/\n{2,}/).map((p) => `<p>${p.replace(/\n/g, "<br>")}</p>`).join("");
+  return t.replace(/\u0000(\d+)\u0000/g, (_, i) => `<pre><code>${bloques[+i]}</code></pre>`);
+}
+function burbuja(clase, html) {
+  const d = document.createElement("div");
+  d.className = "msg " + clase; d.innerHTML = html;
+  $("mensajes").appendChild(d); d.scrollIntoView({ block: "end" });
+  return d;
+}
+function bienvenida() {
+  $("mensajes").innerHTML = '<div class="welcome"><b>Hola, soy JotaPe</b>Pídeme algo: revisar archivos, buscar en internet, abrir aplicaciones, recordar datos…</div>';
+}
+async function estado() {
+  const e = await (await fetch("/api/estado")).json();
+  $("meta").textContent = `${e.model} · ${e.tokens}/${e.max_tokens} tokens`;
+}
+async function cargarConversacion() {
+  const mensajes = await (await fetch("/api/conversacion")).json();
+  $("mensajes").innerHTML = "";
+  if (!mensajes.length) return bienvenida();
+  for (const m of mensajes) burbuja(m.role, m.role === "user" ? esc(m.content) : md(m.content));
+}
+async function cargarLista() {
+  const q = $("buscar").value.trim();
+  const url = tab === "historial" ? `/api/historial?q=${encodeURIComponent(q)}` : "/api/memoria";
+  let datos = await (await fetch(url)).json();
+  if (tab === "memoria" && q) datos = datos.filter((m) => m.texto.toLowerCase().includes(q.toLowerCase()));
+  const lista = $("lista"); lista.innerHTML = "";
+  if (!datos.length) { lista.innerHTML = `<div class="empty">${tab === "historial" ? "Sin chats todavía." : "Sin recuerdos. Dile «recuerda que…»."}</div>`; return; }
+  for (const d of datos) {
+    const el = document.createElement("div"); el.className = "item";
+    const titulo = tab === "historial" ? d.titulo : d.texto;
+    const sub = tab === "historial" ? (d.fragmento || `${d.fecha} · ${d.mensajes} mensajes`) : `[${d.id}] ${d.categoria} · ${d.fecha}`;
+    el.innerHTML = `<div class="t"><b>${esc(titulo)}</b><small>${esc(sub)}</small></div><button class="x" title="Borrar">✕</button>`;
+    el.querySelector(".x").onclick = async (ev) => {
+      ev.stopPropagation();
+      if (!confirm(tab === "historial" ? "¿Borrar este chat del historial?" : "¿Olvidar este recuerdo?")) return;
+      await fetch(tab === "historial" ? `/api/historial/${d.id}` : `/api/memoria/${d.id}`, { method: "DELETE", headers: H });
+      cargarLista();
+    };
+    if (tab === "historial") el.onclick = async () => {
+      const r = await (await fetch(`/api/historial/${d.id}/abrir`, { method: "POST", headers: H })).json();
+      if (!r.ok) return alert(r.error);
+      await cargarConversacion(); estado();
+    };
+    lista.appendChild(el);
+  }
+}
+function setOcupado(v) { ocupado = v; $("enviar").disabled = v; $("cancelar").disabled = !v; }
+
+async function enviar(texto) {
+  if (ocupado || !texto.trim()) return;
+  if ($("mensajes").querySelector(".welcome")) $("mensajes").innerHTML = "";
+  burbuja("user", esc(texto)); setOcupado(true);
+  let actual = null, acumulado = "";
+  try {
+    const resp = await fetch("/api/chat", { method: "POST", headers: H, body: JSON.stringify({ texto }) });
+    const lector = resp.body.getReader(), dec = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await lector.read();
+      if (done) break;
+      buffer += dec.decode(value, { stream: true });
+      let corte;
+      while ((corte = buffer.indexOf("\n\n")) >= 0) {
+        const linea = buffer.slice(0, corte); buffer = buffer.slice(corte + 2);
+        if (!linea.startsWith("data: ")) continue;
+        const e = JSON.parse(linea.slice(6));
+        if (e.type === "delta") {
+          if (!actual) { actual = burbuja("assistant", ""); acumulado = ""; }
+          acumulado += e.text; actual.innerHTML = md(acumulado); actual.scrollIntoView({ block: "end" });
+        } else if (e.type === "tool_call") {
+          actual = null; burbuja("tool", `🔧 ${esc(e.tool)} ${esc(JSON.stringify(e.arguments))}`);
+        } else if (e.type === "tool_result") {
+          const r = e.result || {}; const txt = r.error ? "❌ " + r.error : "✅ " + JSON.stringify(r.result ?? r).slice(0, 300);
+          burbuja("tool", esc(txt));
+        } else if (e.type === "final") {
+          if (!actual && e.message) burbuja("assistant", md(e.message));
+          actual = null;
+        } else if (e.type === "confirm") {
+          permisoId = e.id; $("permiso-texto").textContent = `[${e.tool}] ${e.action}`; $("permiso").showModal();
+        } else if (e.type === "error") {
+          burbuja("error", esc(e.message));
+        } else if (e.type === "cancelled") {
+          burbuja("tool", "⚠ Cancelado");
+        } else if (e.type === "status") {
+          $("meta").textContent = `${e.model} · ${e.tokens}/${e.max_tokens} tokens`;
+        }
+      }
+    }
+  } catch (err) {
+    burbuja("error", esc("Sin conexión con JotaPe: " + err));
+  } finally {
+    setOcupado(false); if (tab === "historial") cargarLista(); $("texto").focus();
+  }
+}
+async function responderPermiso(permitir) {
+  $("permiso").close();
+  if (permisoId) await fetch("/api/confirmar", { method: "POST", headers: H, body: JSON.stringify({ id: permisoId, permitir }) });
+  burbuja("tool", permitir ? "✔ Permitido" : "✖ Rechazado"); permisoId = null;
+}
+
+$("form").onsubmit = (e) => { e.preventDefault(); const t = $("texto").value; $("texto").value = ""; enviar(t); };
+$("texto").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("form").requestSubmit(); } };
+$("texto").oninput = (e) => { e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; };
+$("cancelar").onclick = () => fetch("/api/cancelar", { method: "POST", headers: H });
+$("si").onclick = () => responderPermiso(true);
+$("no").onclick = () => responderPermiso(false);
+$("permiso").oncancel = (e) => { e.preventDefault(); responderPermiso(false); };
+$("nuevo").onclick = async () => {
+  const r = await (await fetch("/api/nuevo", { method: "POST", headers: H })).json();
+  if (!r.ok) return alert(r.error);
+  bienvenida(); estado(); cargarLista();
+};
+$("buscar").oninput = () => cargarLista();
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("active", x === b));
+  tab = b.dataset.tab; $("buscar").placeholder = tab === "historial" ? "Buscar en los chats…" : "Buscar en la memoria…";
+  cargarLista();
+});
+estado(); cargarConversacion(); cargarLista();
+</script>
+</body>
+</html>

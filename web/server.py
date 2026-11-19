@@ -1,0 +1,244 @@
+"""
+Interfaz web local de JotaPe (web/server.py): `python main.py --web` y se abre el navegador.
+
+- Chat con la respuesta en vivo (Server-Sent Events), herramientas visibles y permisos en un diálogo.
+- Historial (buscar, reabrir, borrar) y memoria (ver, olvidar) en el lateral.
+
+Seguridad: solo escucha en 127.0.0.1; toda petición que cambia algo exige la cabecera
+X-JotaPe (una web ajena abierta en el navegador no puede enviarla sin permiso CORS, que
+no se da) y el Host debe ser local (evita el «DNS rebinding»).
+"""
+
+import asyncio
+import json
+import logging
+import queue
+import threading
+import uuid
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from flask import Flask, Response, abort, jsonify, request, send_from_directory
+
+from config.settings import settings
+from core.history import get_history
+from core.memory import get_memory
+
+logger = logging.getLogger(__name__)
+
+STATIC_DIR: Path = Path(__file__).resolve().parent / "static"
+HOST: str = "127.0.0.1"
+DEFAULT_PORT: int = 8765
+CONFIRM_TIMEOUT_SECONDS: float = 180.0
+ALLOWED_HOSTS = ("127.0.0.1", "localhost")
+GUARD_HEADER = "X-JotaPe"
+
+
+class WebSession:
+    """Un agente con su propio event loop en un hilo; la web le habla desde los hilos de Flask."""
+
+    def __init__(self, agent_factory=None) -> None:
+        from core.agent import Agent
+
+        self.loop = asyncio.new_event_loop()
+        threading.Thread(target=self.loop.run_forever, daemon=True, name="jotape-web-loop").start()
+        self.agent = (agent_factory or Agent)(ask_user=self._ask_user)
+        self._stream: Optional["queue.Queue[Optional[Dict[str, Any]]]"] = None
+        self._pending: Dict[str, Dict[str, Any]] = {}
+        self._busy = threading.Lock()
+
+    # ------------------------------------------------------------- permisos
+    def _ask_user(self, herramienta: str, accion: str) -> "asyncio.Future[bool]":
+        """El agente pide permiso: se manda al navegador y se espera su respuesta."""
+        import concurrent.futures
+
+        futuro: "concurrent.futures.Future[bool]" = concurrent.futures.Future()
+        ident = uuid.uuid4().hex[:12]
+        self._pending[ident] = {"future": futuro}
+        if self._stream is not None:
+            self._stream.put({"type": "confirm", "id": ident, "tool": herramienta, "action": accion})
+        else:
+            futuro.set_result(False)
+
+        def caducar() -> None:
+            if not futuro.done():
+                futuro.set_result(False)
+                self._pending.pop(ident, None)
+
+        threading.Timer(CONFIRM_TIMEOUT_SECONDS, caducar).start()
+        return asyncio.wrap_future(futuro)
+
+    def answer(self, ident: str, ok: bool) -> bool:
+        pendiente = self._pending.pop(ident, None)
+        if pendiente is None or pendiente["future"].done():
+            return False
+        pendiente["future"].set_result(bool(ok))
+        return True
+
+    # ----------------------------------------------------------------- chat
+    def chat(self, texto: str):
+        """Generador de eventos SSE para un turno. Solo un turno a la vez."""
+        if not self._busy.acquire(blocking=False):
+            yield _sse({"type": "error", "message": "Ya estoy respondiendo otra petición."})
+            return
+        cola: "queue.Queue[Optional[Dict[str, Any]]]" = queue.Queue()
+        self._stream = cola
+
+        async def turno() -> None:
+            try:
+                async for evento in self.agent.run(texto):
+                    cola.put(evento)
+            except Exception as exc:
+                logger.exception("Error en el turno web")
+                cola.put({"type": "error", "message": str(exc)})
+            finally:
+                cola.put(None)
+
+        asyncio.run_coroutine_threadsafe(turno(), self.loop)
+        try:
+            while True:
+                evento = cola.get()
+                if evento is None:
+                    break
+                yield _sse(evento)
+            yield _sse({"type": "status", **self.status()})
+        finally:
+            self._stream = None
+            for ident in list(self._pending):  # navegador cerrado a medio permiso = «no»
+                self.answer(ident, False)
+            self._busy.release()
+
+    def status(self) -> Dict[str, Any]:
+        uso = self.agent.get_context().get_token_usage()
+        return {
+            "model": self.agent.model,
+            "tokens": uso["used"],
+            "max_tokens": uso["max"],
+            "chat_id": self.agent.session_id,
+            "busy": self._busy.locked(),
+        }
+
+
+def _sse(datos: Dict[str, Any]) -> str:
+    return f"data: {json.dumps(datos, ensure_ascii=False, default=str)}\n\n"
+
+
+def create_app(session: Optional[WebSession] = None) -> Flask:
+    app = Flask(__name__, static_folder=None)
+    app.config["JSON_AS_ASCII"] = False
+    web = session or WebSession()
+    app.config["session"] = web
+
+    @app.before_request
+    def proteger() -> None:
+        host = (request.host or "").split(":")[0]
+        if host not in ALLOWED_HOSTS:
+            abort(403)
+        if request.method in ("POST", "DELETE", "PUT") and request.headers.get(GUARD_HEADER) != "1":
+            abort(403)
+
+    @app.after_request
+    def cabeceras(resp: Response) -> Response:
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/")
+    def index():
+        return send_from_directory(STATIC_DIR, "index.html")
+
+    @app.get("/static/<path:nombre>")
+    def estaticos(nombre: str):
+        return send_from_directory(STATIC_DIR, nombre)
+
+    @app.get("/api/estado")
+    def estado():
+        return jsonify({**web.status(), "wake_word": settings.voice_wake_word})
+
+    @app.get("/api/conversacion")
+    def conversacion():
+        mensajes = [
+            {"role": m["role"], "content": m.get("content") or ""}
+            for m in web.agent.get_context().get_history()
+            if m["role"] in ("user", "assistant") and m.get("content")
+        ]
+        return jsonify(mensajes)
+
+    @app.post("/api/chat")
+    def chat():
+        texto = str((request.get_json(silent=True) or {}).get("texto", "")).strip()
+        if not texto:
+            abort(400)
+        return Response(web.chat(texto), mimetype="text/event-stream", headers={"X-Accel-Buffering": "no"})
+
+    @app.post("/api/confirmar")
+    def confirmar():
+        datos = request.get_json(silent=True) or {}
+        return jsonify({"ok": web.answer(str(datos.get("id", "")), bool(datos.get("permitir")))})
+
+    @app.post("/api/cancelar")
+    def cancelar():
+        web.agent.cancel()
+        return jsonify({"ok": True})
+
+    @app.post("/api/nuevo")
+    def nuevo():
+        if web._busy.locked():
+            return jsonify({"ok": False, "error": "Espera a que termine la respuesta."}), 409
+        web.agent.reset()
+        return jsonify({"ok": True, **web.status()})
+
+    @app.get("/api/historial")
+    def historial():
+        consulta = request.args.get("q", "").strip()
+        if consulta:
+            vistos, salida = set(), []
+            for c in get_history().search(consulta, limit=60):
+                if c.chat.id not in vistos:
+                    vistos.add(c.chat.id)
+                    salida.append({"id": c.chat.id, "titulo": c.chat.titulo, "fecha": c.chat.actualizado, "fragmento": c.fragmento})
+            return jsonify(salida)
+        return jsonify([
+            {"id": c.id, "titulo": c.titulo, "fecha": c.actualizado, "mensajes": c.mensajes}
+            for c in get_history().list_chats(limit=200)
+        ])
+
+    @app.post("/api/historial/<chat_id>/abrir")
+    def abrir(chat_id: str):
+        if web._busy.locked():
+            return jsonify({"ok": False, "error": "Espera a que termine la respuesta."}), 409
+        try:
+            web.agent.open_chat(chat_id)
+        except (FileNotFoundError, ValueError) as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 404
+        return jsonify({"ok": True})
+
+    @app.delete("/api/historial/<chat_id>")
+    def borrar_chat(chat_id: str):
+        try:
+            return jsonify({"ok": get_history().delete(chat_id)})
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
+    @app.get("/api/memoria")
+    def memoria():
+        return jsonify([{"id": e.id, "texto": e.texto, "categoria": e.categoria, "fecha": e.actualizado}
+                        for e in get_memory().all()])
+
+    @app.delete("/api/memoria/<int:entrada_id>")
+    def olvidar(entrada_id: int):
+        return jsonify({"ok": get_memory().remove(entrada_id) is not None})
+
+    return app
+
+
+def run_web(port: int = DEFAULT_PORT, open_browser: bool = True) -> None:
+    app = create_app()
+    url = f"http://{HOST}:{port}/"
+    if open_browser:
+        import webbrowser
+
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    print(f"🌐 JotaPe en {url}  (Ctrl+C para cerrar)")
+    app.run(host=HOST, port=port, threaded=True, use_reloader=False)

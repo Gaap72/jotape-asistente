@@ -1,0 +1,29 @@
+{
+  "rutinas": [
+    {
+      "nombre": "subir cambios",
+      "frases": ["sube los cambios", "sube el código", "haz push"],
+      "carpeta": "",
+      "comandos": ["git add -A", "git commit -m \"{mensaje}\"", "git push"],
+      "pide": {"mensaje": "¿Qué mensaje pongo en el commit?"}
+    },
+    {
+      "nombre": "estado de git",
+      "frases": ["cómo va el repositorio", "estado del repositorio"],
+      "carpeta": "",
+      "comandos": ["git status --short"]
+    },
+    {
+      "nombre": "compilar",
+      "frases": ["compila el proyecto", "compila"],
+      "carpeta": "",
+      "comandos": ["dotnet build"]
+    },
+    {
+      "nombre": "tests del asistente",
+      "frases": ["pasa los tests", "ejecuta los tests"],
+      "carpeta": "~/Programacion/Proyectos_IA/prpyecto IA",
+      "comandos": ["venv\\Scripts\\python -m pytest -q"]
+    }
+  ]
+}

@@ -60,8 +60,12 @@ class Settings:
     voice_wake_aliases: list[str] = field(default_factory=lambda: ["JP", "jota pe", "yota pe"])
     voice_vocabulary: list[str] = field(default_factory=list)
     voice_barge_in: bool = True
+    voice_notify: bool = True
+    quick_actions: bool = True
     voice_reply: bool = True
     voice_stt_model: str = "models/whisper-small"
+    voice_wake_model: str = "models/whisper-base"
+    voice_stt_device: str = "auto"
     voice_tts_model: str = "models/voz/es_MX-claude-high.onnx"
     voice_max_chars: int = 800
 
@@ -93,7 +97,11 @@ class Settings:
             voice_reply=_parse_bool(os.getenv("VOICE_REPLY", "true")),
             voice_vocabulary=[a.strip() for a in os.getenv("VOICE_VOCABULARY", "").split(";") if a.strip()],
             voice_barge_in=_parse_bool(os.getenv("VOICE_BARGE_IN", "true")),
+            voice_notify=_parse_bool(os.getenv("VOICE_NOTIFY", "true")),
+            quick_actions=_parse_bool(os.getenv("QUICK_ACTIONS", "true")),
             voice_stt_model=os.getenv("VOICE_STT_MODEL", "models/whisper-small"),
+            voice_wake_model=os.getenv("VOICE_WAKE_MODEL", "models/whisper-base"),
+            voice_stt_device=os.getenv("VOICE_STT_DEVICE", "auto").strip().lower(),
             voice_tts_model=os.getenv("VOICE_TTS_MODEL", "models/voz/es_MX-claude-high.onnx"),
             voice_max_chars=int(os.getenv("VOICE_MAX_CHARS", "800")),
         )

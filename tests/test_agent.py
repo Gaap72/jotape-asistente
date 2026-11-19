@@ -160,7 +160,7 @@ def test_grupos_opcionales_de_herramientas(agente, texto, incluye_github, incluy
     assert {"recordar", "olvidar", "buscar_memoria"} <= nombres  # la memoria va siempre
     assert "buscar_historial" not in nombres  # solo si se mencionan chats anteriores
     assert "abrir_aplicacion" not in nombres or "abre" in texto.lower()  # escritorio solo si se pide
-    assert len(agente.get_tools()) == 26
+    assert len(agente.get_tools()) == 32
 
 
 def test_la_memoria_entra_en_el_prompt_al_momento(agente):
@@ -182,3 +182,21 @@ def test_load_context_mantiene_prompt_actual(agente):
     agente.load_context(exportado)
     assert agente.context.system_prompt == agente.get_system_prompt()
     assert agente.context.get_history()[0]["content"] == "hola"
+
+
+def test_recuerda_que_guarda_siempre_aunque_el_modelo_no_lo_haga(agente):
+    from core.memory import get_memory
+
+    agente.client = FakeClient([[chunk("¡Anotado!")]])  # el modelo NO llama a recordar
+    eventos = correr(agente, "Recuerda que mi materia favorita es Estructura de Datos")
+    assert eventos[0] == {"type": "tool_call", "tool": "recordar", "arguments": {"texto": "mi materia favorita es Estructura de Datos"}}
+    assert [e.texto for e in get_memory().all()] == ["mi materia favorita es Estructura de Datos"]
+    # El modelo ve la llamada y su resultado antes de contestar.
+    mensajes = agente.client.peticiones[0]["messages"]
+    assert mensajes[-1]["role"] == "tool" and "Guardado" in mensajes[-1]["content"]
+
+
+def test_recuerda_sin_que_no_fuerza_nada(agente):
+    agente.client = FakeClient([[chunk("Claro")]])
+    eventos = correr(agente, "¿Recuerdas cuál es mi editor?")
+    assert all(e["type"] != "tool_call" for e in eventos)

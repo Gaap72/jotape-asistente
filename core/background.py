@@ -14,6 +14,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -69,13 +70,28 @@ class SingleInstance:
             self._f = None
 
 
-def _icon_image(activo: bool):
-    """Círculo con «JP»: verde escuchando, gris en pausa."""
+# Color y texto del icono según lo que esté haciendo (lo ves de reojo junto al reloj).
+STATE_LOOK = {
+    "esperando": ((34, 160, 90), "escuchando, di «JotaPe»"),
+    "activado": ((37, 99, 235), "te escucho"),
+    "pensando": ((234, 140, 20), "pensando"),
+    "abriendo": ((234, 140, 20), "abriendo"),
+    "dictando": ((37, 99, 235), "dictando (di «fin del dictado»)"),
+    "hablando": ((130, 70, 200), "hablando (di «silencio»)"),
+    "pausa": ((120, 120, 120), "en pausa"),
+    "cargando": ((120, 120, 120), "cargando…"),
+}
+LONG_TASK_SECONDS: float = 15.0  # tareas más largas avisan con una notificación al acabar
+
+
+def _icon_image(estado: str = "esperando"):
+    """Círculo con «JP» del color del estado."""
     from PIL import Image, ImageDraw
 
+    color = STATE_LOOK.get(estado, STATE_LOOK["esperando"])[0]
     img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.ellipse((2, 2, 62, 62), fill=(34, 160, 90) if activo else (120, 120, 120))
+    d.ellipse((2, 2, 62, 62), fill=color)
     d.text((17, 22), "JP", fill="white")
     return img
 
@@ -88,6 +104,8 @@ class BackgroundAssistant:
         self.icon = None
         self.voz = None
         self.agente = None
+        self.atajo = None  # acciones rápidas con Ctrl+Shift+Espacio
+        self._inicio_tarea: Optional[float] = None  # para avisar al acabar tareas largas
         self.loop: Optional[asyncio.AbstractEventLoop] = None
 
     # ------------------------------------------------------------------ agente
@@ -110,11 +128,33 @@ class BackgroundAssistant:
         return self.voz.confirm(accion, stop=self.stop_escucha)
 
     # ------------------------------------------------------------------ bandeja
-    def _set_icon(self) -> None:
-        if self.icon is not None:
-            activo = not self.pausa.is_set()
-            self.icon.icon = _icon_image(activo)
-            self.icon.title = f"JotaPe: {'escuchando' if activo else 'en pausa'}"
+    def _set_icon(self, estado: Optional[str] = None) -> None:
+        if self.icon is None:
+            return
+        estado = "pausa" if self.pausa.is_set() else (estado or "esperando")
+        try:
+            self.icon.icon = _icon_image(estado)
+            self.icon.title = f"JotaPe: {STATE_LOOK.get(estado, STATE_LOOK['esperando'])[1]}"
+        except Exception as exc:  # el icono es un extra: nunca debe parar la escucha
+            logger.debug("No se pudo actualizar el icono: %s", exc)
+
+    def _on_state(self, estado: str) -> None:
+        self._set_icon(estado)
+        if estado == "pensando":
+            self._inicio_tarea = time.monotonic()
+        elif estado == "hablando" and self._inicio_tarea is not None:
+            if time.monotonic() - self._inicio_tarea > LONG_TASK_SECONDS:
+                self.notify("Tarea terminada", "JotaPe ya tiene tu respuesta.")
+            self._inicio_tarea = None
+
+    def notify(self, titulo: str, mensaje: str) -> None:
+        """Notificación de Windows desde el icono de la bandeja (VOICE_NOTIFY=false la apaga)."""
+        if self.icon is None or not settings.voice_notify:
+            return
+        try:
+            self.icon.notify(mensaje, titulo)
+        except Exception as exc:
+            logger.debug("Sin notificación: %s", exc)
 
     def _toggle_pause(self, icon=None, item=None) -> None:
         if self.pausa.is_set():
@@ -152,7 +192,7 @@ class BackgroundAssistant:
             pystray.MenuItem("Abrir registro", self._open_log),
             pystray.MenuItem("Salir", self._quit),
         )
-        self.icon = pystray.Icon("JotaPe", _icon_image(True), "JotaPe: cargando…", menu)
+        self.icon = pystray.Icon("JotaPe", _icon_image("cargando"), "JotaPe: cargando…", menu)
         self.icon.run_detached()
 
     # ------------------------------------------------------------------ bucle
@@ -176,10 +216,21 @@ class BackgroundAssistant:
             logger.info("JotaPe en segundo plano: listo (modelo %s).", self.agente.model)
             self.voz.say(f"{nombre} listo. Llámame cuando me necesites.", interruptible=False)
 
+            if settings.quick_actions:
+                from core.quick_actions import HOTKEY, QuickActions
+
+                self.atajo = QuickActions(self.voz, self.agente.model, notify=self.notify)
+                try:
+                    self.atajo.start()
+                except Exception as exc:  # sin permiso para el teclado global: sigue sin atajo
+                    logger.warning("Atajo %s no disponible: %s", HOTKEY, exc)
+                    self.atajo = None
+            self.notify(f"{nombre} listo", f"Di «{nombre}» o «JP». Ctrl+Shift+Espacio sobre un texto seleccionado.")
             sesion = VoiceSession(
                 self.voz,
                 run_agent=self._run_agent,
                 log=lambda texto: logger.info("%s", texto),
+                on_state=self._on_state,
             )
             while not self.salir.is_set():
                 if self.pausa.is_set():
@@ -190,10 +241,13 @@ class BackgroundAssistant:
                     # «deja de escuchar» en segundo plano = pausa (se reanuda desde el icono o reiniciando).
                     self._toggle_pause()
             return 0
-        except Exception:
+        except Exception as exc:
             logger.exception("El modo segundo plano se detuvo por un error.")
+            self.notify("JotaPe se detuvo", f"Error: {exc}. Mira el registro desde el icono.")
             return 2
         finally:
+            if self.atajo is not None:
+                self.atajo.stop()
             if self.icon is not None:
                 self.icon.stop()
             if self.loop is not None and self.agente is not None:

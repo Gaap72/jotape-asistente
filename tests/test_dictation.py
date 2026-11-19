@@ -137,3 +137,8 @@ def test_abrir_carpeta(monkeypatch, tmp_path):
     voz = VozFalsa([])
     handle_intent(VoiceIntent("open_folder", "Proyectos IA"), voz, threading.Event(), log=lambda s: None)
     assert abiertas == ["Proyectos IA"] and voz.dicho == ["Abriendo la carpeta Proyectos_IA."]
+
+
+def test_abrir_y_escribir_con_coma():
+    # Whisper small a veces cambia la «y» por una coma.
+    assert parse_intent("abre Antigravity IDE, escribe lo siguiente.") == VoiceIntent("dictate", "Antigravity IDE", "")

@@ -56,12 +56,18 @@ OPTIONAL_TOOL_GROUPS: Dict[str, re.Pattern[str]] = {
         re.IGNORECASE,
     ),
     "tools.history": PAST_CONVERSATION_PATTERN,
+    "tools.routines": re.compile(r"rutina|sube los cambios|compila|commit|\bpush\b|tests?\b|repositorio", re.IGNORECASE),
     "tools.desktop": re.compile(
-        r"\babr[eai]|abrir|inicia|lanza|ejecuta|aplicaci|programa|escrib|teclea|dicta|pega|ventana",
+        r"\babr[eai]|abrir|inicia|lanza|ejecuta|aplicaci|programa|escrib|teclea|dicta|pega|ventana|pantalla"
+        r"|minimiz|maximiz|cierra|atajo|tecla|volumen|canci[oó]n|captura|\bves\b|\bmira\b",
         re.IGNORECASE,
     ),
 }
 RECENT_USER_MESSAGES_FOR_TOOLS: int = 2
+REMEMBER_RE = re.compile(
+    r"^(?:oye[, ]+)?(?:por favor[, ]+)?(?:recuerda|recuérdate de|acuérdate de|anota|apunta|guarda en tu memoria)\s+que\s+(?P<dato>.+)$",
+    re.IGNORECASE | re.DOTALL,
+)
 
 
 class Agent:
@@ -267,6 +273,13 @@ class Agent:
             tools = []
         self.context.set_extra_tokens(self.context.count_tokens(json.dumps(tools, ensure_ascii=False)))
 
+        # «Recuerda que…» se guarda siempre, sin depender del modelo: en las pruebas, un modelo
+        # respondió «lo he guardado» sin llamar a la herramienta. El modelo ve el resultado y contesta.
+        dato = REMEMBER_RE.match(user_input.strip())
+        if dato and len(dato.group("dato").split()) >= 2:
+            async for evento in self._forced_tool_call("recordar", {"texto": dato.group("dato").strip(" .")}):
+                yield evento
+
         for _ in range(self.max_iterations):
             if self._cancelled:
                 yield {"type": "cancelled", "message": "Ejecución cancelada por el usuario."}
@@ -329,6 +342,16 @@ class Agent:
                 yield {"type": "tool_result", "tool": nombre, "result": result}
 
         yield {"type": "error", "message": "Se alcanzó el límite máximo de iteraciones."}
+
+    async def _forced_tool_call(self, nombre: str, args: Dict[str, Any]) -> AsyncGenerator[Dict[str, Any], None]:
+        """Ejecuta una herramienta como si el modelo la hubiera pedido (queda en el historial igual)."""
+        call_id = f"auto_{nombre}"
+        llamada = {"id": call_id, "type": "function", "function": {"name": nombre, "arguments": json.dumps(args, ensure_ascii=False)}}
+        self.context.add_assistant_message("", [llamada])
+        yield {"type": "tool_call", "tool": nombre, "arguments": args}
+        resultado = await self.tool_executor.execute(nombre, args, call_id)
+        self.context.add_tool_result(call_id, json.dumps(resultado, ensure_ascii=False, default=str))
+        yield {"type": "tool_result", "tool": nombre, "result": resultado}
 
     async def run_sync(self, user_input: str) -> str:
         result = ""

@@ -1,7 +1,8 @@
-# Agente de IA local
+# JotaPe: asistente de IA local
 
-Asistente en Python que conversa con un modelo local (Ollama) y usa herramientas:
-archivos, búsqueda web, GitHub, multimedia y YouTube. Funciona por consola o con ventana.
+Asistente en Python que funciona en tu PC con un modelo local (Ollama). Le hablas («JotaPe, …») o le escribes, y
+trabaja con tus archivos, la web, GitHub, tus aplicaciones y ventanas, la pantalla y tus rutinas. Recuerda lo que
+le cuentas y guarda cada conversación. Funciona en consola, en ventana, en el navegador o en segundo plano.
 
 ## Instalación
 
@@ -10,13 +11,16 @@ python -m venv venv
 venv\Scripts\python -m pip install -r requirements.txt
 copy .env.example .env
 ollama pull llama3.1
+venv\Scripts\python descargar_modelos.py   # voz: Whisper small + base y voz Piper (~690 MB)
 ```
 
 ## Uso
 
 ```bash
-venv\Scripts\python main.py          # consola
-venv\Scripts\python main.py --gui    # ventana
+venv\Scripts\pythonw JotaPe.pyw        # segundo plano, por voz (sin ventana)
+venv\Scripts\python main.py --web      # interfaz web en el navegador
+venv\Scripts\python main.py            # consola
+venv\Scripts\python main.py --gui      # ventana Tkinter
 ```
 
 Comandos en consola: `/tools`, `/docs`, `/reload`, `/clear`, `/ayuda`, `/salir`. `Ctrl+C` cancela el turno en curso.
@@ -31,6 +35,12 @@ Comandos en consola: `/tools`, `/docs`, `/reload`, `/clear`, `/ayuda`, `/salir`.
 | `tools/` | Herramientas integradas, registradas con `@tool` |
 | `extensions/<nombre>/` | Herramientas enchufables: `tool.py` (`TOOL_DEFINITION` + `run`) y `docs.md` opcional |
 | `core/security.py` | Carpetas permitidas, archivos sensibles y papelera |
+| `core/voice.py`, `core/voice_session.py` | Voz: micrófono, Whisper (2 etapas, GPU), Piper, bucle manos libres |
+| `core/dictation.py` | Órdenes de voz directas: dictado, apps, carpetas, ventanas, teclas, rutinas, voz |
+| `core/desktop.py`, `core/screen.py` | Aplicaciones, carpetas, ventanas, atajos, escribir; OCR de la pantalla |
+| `core/routines.py`, `core/quick_actions.py` | Rutinas y atajo Ctrl+Shift+Espacio |
+| `core/background.py`, `JotaPe.pyw` | Segundo plano con icono, avisos y una sola copia |
+| `web/` | Interfaz web local (Flask) |
 | `config/settings.py` | Configuración (lee `.env`) |
 
 ## Añadir una herramienta
@@ -47,6 +57,16 @@ Comandos en consola: `/tools`, `/docs`, `/reload`, `/clear`, `/ayuda`, `/salir`.
       """
   ```
 - **Enchufable:** una carpeta en `extensions/` con `tool.py` y `docs.md`; se recarga con `/reload` sin reiniciar.
+
+## Interfaz web
+
+`python main.py --web` abre `http://127.0.0.1:8765` con:
+
+- El chat, con la respuesta en vivo y las herramientas que usa.
+- El historial (buscar, reabrir, borrar) y la memoria (ver, olvidar) en el lateral.
+- Los permisos en un diálogo; si cierras la página a medio permiso, cuenta como «no».
+
+Solo escucha en tu PC. Las peticiones que cambian algo exigen una cabecera propia y un `Host` local, para que ninguna web abierta en tu navegador pueda darle órdenes.
 
 ## Memoria
 
@@ -104,6 +124,40 @@ Queda escuchando sin ventana, con un icono verde «JP» junto al reloj (clic: pa
 
 El texto se pega desde el portapapeles (rápido, con acentos y sin que el editor duplique comillas o paréntesis), y después se restaura lo que tenías copiado. Las herramientas del agente `abrir_aplicacion`, `listar_aplicaciones` y `escribir_texto` hacen lo mismo cuando se le pide por texto. Escribir en una terminal, o pulsar Enter, pide permiso.
 
+### Ventanas, teclas, pantalla y rutinas
+
+| Dices | Hace |
+| --- | --- |
+| «cambia a Chrome», «minimiza esta ventana», «maximiza Teams» | Controla las ventanas abiertas por su nombre aproximado |
+| «cierra Teams» | La cierra **tras pedir permiso** (podrías perder cambios) |
+| «guarda», «copia», «pega», «deshaz», «cierra la pestaña», «muéstrame el escritorio» | Pulsa el atajo correspondiente |
+| «sube / baja el volumen», «silencia», «pausa», «siguiente canción» | Teclas multimedia |
+| «¿qué dice la pantalla?», «¿qué error me sale?» | Lee la ventana activa con el OCR de Windows (local, ~0,6 s) y te lo explica |
+| «sube los cambios», «compila el proyecto», «pasa los tests» | Ejecuta tus **rutinas** de `data/rutinas.json` (ver `rutinas.example.json`), pidiendo los valores (p. ej. el mensaje del commit) y permiso |
+| «habla más rápido / despacio / normal», «más alto / bajo», «cambia de voz» | Ajusta la voz; se recuerda en `data/voz.json` |
+
+Las rutinas sin `"carpeta"` se ejecutan en el proyecto que tengas abierto en el editor (lo sacan del título de la ventana). El agente solo puede lanzar rutinas que tú escribiste, y los valores dictados se limpian de caracteres especiales de la consola.
+
+### Atajo Ctrl+Shift+Espacio (segundo plano)
+
+Selecciona un texto en cualquier programa, pulsa **Ctrl+Shift+Espacio** y di qué hacer:
+- **«corrígelo», «tradúcelo», «mejóralo»:** reemplaza la selección por el resultado.
+- **«resúmelo», «explícalo»:** te lo dice en voz alta y lo deja copiado.
+- **Sin respuesta en unos segundos:** lo explica.
+
+Tu portapapeles se restaura. `QUICK_ACTIONS=false` lo desactiva.
+
+### Icono y avisos
+
+En segundo plano, el icono «JP» cambia de color según lo que esté haciendo: verde (esperando), azul (te escucha o dicta), naranja (pensando), morado (hablando) y gris (en pausa). Muestra una notificación de Windows al arrancar, al terminar una tarea de más de 15 s y si algo falla (`VOICE_NOTIFY`).
+
+### Reconocimiento en dos etapas y en la GPU
+
+- **Etapa 1:** Whisper **base**, con un contexto mínimo («JotaPe, JP»), vigila el nombre.
+- **Etapa 2:** Whisper **small**, con todo el vocabulario, transcribe la orden.
+- **Por qué dos etapas:** medido con voz sintética, base solo detectó el nombre en 14/14 frases, frente a 11/14 de small con la lista larga, que lo distrae.
+- **GPU:** con `VOICE_STT_DEVICE=auto`, ambas etapas van en la GPU usando el cuBLAS que ya trae Ollama, sin descargar nada más. Cada orden se reconoce en ~0,2 s (2,5 s en CPU) y ocupa ~750 MB de memoria de vídeo.
+
 ### Interrumpir y vocabulario
 
 - **Interrumpir:** mientras habla, «silencio» o «basta» lo callan, y «JotaPe, otra cosa» lo calla y atiende la nueva orden. Ignora las palabras de su propia respuesta, que el micrófono oye por el altavoz. `VOICE_BARGE_IN=false` lo desactiva.
@@ -134,3 +188,7 @@ Los tests no necesitan Ollama ni internet (el modelo se simula). El log está en
 - **Secretos:** no lee ni busca dentro de `.env`, claves SSH, `.pem`/`.key` ni credenciales.
 
 Una herramienta propia puede pedir confirmación con `@tool(confirm=funcion)`; una extensión, definiendo `needs_confirmation(args)` en su `tool.py`. La función devuelve el texto a mostrar, o `None` si no hace falta preguntar.
+
+## Licencia
+
+Software privado. Todos los derechos reservados (ver `LICENSE`): nadie más que su autor puede usarlo, copiarlo, descargarlo ni modificarlo.

@@ -12,6 +12,7 @@ arranca igual de rápido y funciona aunque no estén instaladas.
 """
 
 import logging
+import os
 import re
 import threading
 import time
@@ -196,27 +197,73 @@ class SpeechSegmenter:
 
 
 # ------------------------------------------------------------------ motores
+# Ollama ya trae cuBLAS para CUDA 12: con eso Whisper corre en la GPU sin descargar nada más
+# (medido en una RTX 4050: 0,15 s por frase frente a 2,3 s en CPU).
+CUDA_DLL_DIRS = (
+    Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "lib" / "ollama" / "cuda_v12",
+)
+_cuda_ready: Optional[bool] = None
+
+
+def _prepare_cuda() -> bool:
+    """Añade las DLL de CUDA al buscador de Windows. Devuelve False si no hay GPU o librerías."""
+    global _cuda_ready
+    if _cuda_ready is None:
+        _cuda_ready = False
+        try:
+            import ctranslate2
+
+            if ctranslate2.get_cuda_device_count() > 0:
+                for carpeta in CUDA_DLL_DIRS:
+                    if (carpeta / "cublas64_12.dll").exists():
+                        os.add_dll_directory(str(carpeta))
+                        os.environ["PATH"] = f"{carpeta};{os.environ.get('PATH', '')}"
+                        _cuda_ready = True
+                        break
+        except Exception as exc:
+            logger.info("Sin CUDA para Whisper: %s", exc)
+    return _cuda_ready
+
+
 class SpeechToText:
-    def __init__(self, model_path: Optional[str] = None) -> None:
-        self.model_path = model_path or settings.voice_stt_model
+    def __init__(self, model_path: Optional[str] = None, quick: bool = False) -> None:
+        """
+        quick=True: modelo para detectar el nombre (base) con un contexto mínimo.
+        Medido: base + «Vocabulario: JotaPe, JP.» acierta 14/14 frente a 11/14 de small con la
+        lista larga, que distrae a Whisper; y tarda 0,7 s frente a 2,3 s en CPU.
+        """
+        self.model_path = model_path or (settings.voice_wake_model if quick else settings.voice_stt_model)
+        self.quick = quick
+        self.device = "cpu"
         self._model = None
         self._lock = threading.Lock()
         self._vocab: Optional[List[str]] = None
 
     def _cargar(self):
         if self._model is None:
+            import numpy as np
             from faster_whisper import WhisperModel
 
             ruta = Path(self.model_path)
             if not ruta.is_absolute():
                 ruta = PROJECT_DIR / ruta
+            origen = str(ruta) if ruta.exists() else self.model_path  # o un nombre: 'small', 'base'…
             inicio = time.perf_counter()
-            # 'ruta' si existe en disco; si no, se interpreta como nombre de modelo ('small', 'base'...).
-            self._model = WhisperModel(
-                str(ruta) if ruta.exists() else self.model_path,
-                device="cpu", compute_type="int8",
-            )
-            logger.info("Whisper cargado en %.1fs", time.perf_counter() - inicio)
+            modelo = None
+            if settings.voice_stt_device in ("auto", "cuda") and _prepare_cuda():
+                try:
+                    modelo = WhisperModel(origen, device="cuda", compute_type="float16")
+                    # La primera transcripción compila los núcleos de CUDA (~10 s): mejor ahora.
+                    modelo.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), language="es", without_timestamps=True)
+                    self.device = "cuda"
+                except Exception as exc:
+                    logger.warning("Whisper en GPU no disponible (%s); se usa la CPU.", exc)
+                    modelo = None
+            if modelo is None:
+                modelo = WhisperModel(origen, device="cpu", compute_type="int8")
+                self.device = "cpu"
+            self._model = modelo
+            logger.info("Whisper %s cargado en %s (%.1fs)", Path(origen).name, self.device, time.perf_counter() - inicio)
         return self._model
 
     def transcribe(self, audio: "np.ndarray") -> str:
@@ -232,7 +279,7 @@ class SpeechToText:
                 initial_prompt=self._prompt(),
             )
             texto = " ".join(s.text for s in segmentos).strip()
-        return correct_words(texto, self._vocabulario())
+        return texto if self.quick else correct_words(texto, self._vocabulario())
 
     def _vocabulario(self) -> List[str]:
         if self._vocab is None:
@@ -240,6 +287,9 @@ class SpeechToText:
         return self._vocab
 
     def _prompt(self) -> str:
+        if self.quick:
+            nombres = [settings.voice_wake_word, *[a for a in settings.voice_wake_aliases if " " not in a.strip()]]
+            return build_prompt(nombres)
         return build_prompt(self._vocabulario())
 
     def refresh_vocabulary(self) -> None:
@@ -249,14 +299,23 @@ class SpeechToText:
 
 class TextToSpeech:
     def __init__(self, model_path: Optional[str] = None) -> None:
-        self.model_path = model_path or settings.voice_tts_model
+        self._fixed_model = model_path  # si se pasa, ignora la voz elegida en data/voz.json
         self._voice = None
+        self._loaded_path: Optional[str] = None
         self._stop = threading.Event()
 
+    @property
+    def model_path(self) -> str:
+        from core.voice_prefs import load
+
+        return self._fixed_model or load().model_path()
+
     def _cargar(self):
-        if self._voice is None:
+        # Si se cambió de voz («cambia de voz»), se recarga.
+        if self._voice is None or self._loaded_path != self.model_path:
             from piper import PiperVoice
 
+            self._loaded_path = self.model_path
             ruta = Path(self.model_path)
             if not ruta.is_absolute():
                 ruta = PROJECT_DIR / ruta
@@ -273,12 +332,18 @@ class TextToSpeech:
         texto = clean_for_speech(texto)
         if not texto:
             return
+        from piper import SynthesisConfig
+
+        from core.voice_prefs import load
+
         voz = self._cargar()
+        prefs = load()
+        config = SynthesisConfig(length_scale=prefs.length_scale, volume=prefs.volumen)
         self._stop.clear()
-        for trozo in voz.synthesize(texto):
+        for trozo in voz.synthesize(texto, syn_config=config):
             if self._stop.is_set():
                 break
-            audio = trozo.audio_int16_array.astype(np.float32) / 32768
+            audio = np.clip(trozo.audio_int16_array.astype(np.float32) / 32768, -1.0, 1.0)
             sd.play(audio, voz.config.sample_rate)
             while sd.get_stream().active:
                 if self._stop.wait(0.05):
@@ -346,12 +411,20 @@ class VoiceAssistant:
     def __init__(self) -> None:
         self.mic = Microphone()
         self.stt = SpeechToText()
+        # Dos etapas: un Whisper pequeño vigila el nombre (rápido, poca CPU mientras juegas)
+        # y el grande solo transcribe la orden. Sin el modelo pequeño, el grande hace todo.
+        ruta_rapido = Path(settings.voice_wake_model)
+        if not ruta_rapido.is_absolute():
+            ruta_rapido = PROJECT_DIR / ruta_rapido
+        self.wake_stt = SpeechToText(quick=True) if ruta_rapido.exists() else self.stt
         self.tts = TextToSpeech()
         self._calibrado = False
 
     def prepare(self) -> None:
         """Carga modelos y calibra (la primera vez tarda unos segundos)."""
         self.stt._cargar()
+        if self.wake_stt is not self.stt:
+            self.wake_stt._cargar()
         if settings.voice_reply:
             self.tts._cargar()
         if not self._calibrado:
@@ -402,8 +475,10 @@ class VoiceAssistant:
                 return
             if audio is None:
                 return
-            oido = self.stt.transcribe(audio)
+            oido = self.wake_stt.transcribe(audio)
             orden = detect_interruption(oido, hablado)
+            if orden:  # nueva orden: se transcribe bien con el modelo grande
+                orden = self._command_text(audio, oido) or orden
             if orden is not None:
                 logger.info("Interrumpido mientras hablaba: %r", oido)
                 interrupcion.append(orden)
@@ -424,20 +499,41 @@ class VoiceAssistant:
             audio = self.mic.listen(max_seconds=12.0, stop=stop)
             if audio is None:
                 return None
-            texto = self.stt.transcribe(audio)
+            inicio = time.perf_counter()
+            texto = self.wake_stt.transcribe(audio)
             encontrado, orden = find_wake_word(texto)
-            logger.info("Escucha: %r -> activación=%s", texto, encontrado)
+            logger.info("Escucha (%.2fs): %r -> activación=%s", time.perf_counter() - inicio, texto, encontrado)
             if not encontrado:
                 continue
             if on_wake is not None:
                 on_wake()
             if orden and len(normalize(orden)) > 2:
-                return orden
+                return self._command_text(audio, texto) or orden
             self.say("¿Sí?", interruptible=False)
             orden = self.hear(start_timeout=6.0, stop=stop)
             if orden:
                 return orden
         return None
+
+    def _command_text(self, audio: "np.ndarray", texto_rapido: str) -> str:
+        """
+        Segunda etapa: la orden con el modelo grande y el vocabulario completo.
+        Ese modelo a veces escribe mal o se come el nombre («Kotapé, sube…», «Sube los cambios»):
+        se quitan del principio tantas palabras como ocupaba el nombre en la primera etapa.
+        """
+        if self.wake_stt is self.stt:
+            return ""
+        completo = self.stt.transcribe(audio)
+        encontrado, orden = find_wake_word(completo)
+        if encontrado:
+            return orden
+        _, orden_rapida = find_wake_word(texto_rapido)
+        prefijo = len(texto_rapido.split()) - len(orden_rapida.split())
+        palabras = completo.split()
+        # Solo si el modelo grande dejó un trozo inicial de más; si no, el texto es ya la orden.
+        if len(palabras) > len(orden_rapida.split()) and prefijo > 0:
+            palabras = palabras[min(prefijo, len(palabras) - len(orden_rapida.split())):]
+        return " ".join(palabras).lstrip(",.;:¡!¿? ").strip()
 
     def confirm(self, accion: str, stop: Optional[threading.Event] = None) -> bool:
         """Pide permiso por voz. Solo un «sí» claro autoriza; cualquier duda cuenta como «no»."""

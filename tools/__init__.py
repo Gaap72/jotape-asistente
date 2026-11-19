@@ -20,7 +20,16 @@ from .github import (
     github_get_file,
     github_create_pr,
 )
-from .desktop import abrir_aplicacion, escribir_texto, listar_aplicaciones
+from .desktop import (
+    abrir_aplicacion,
+    escribir_texto,
+    leer_pantalla,
+    listar_aplicaciones,
+    listar_ventanas,
+    pulsar_atajo,
+    ventana,
+)
+from .routines import ejecutar_rutina, listar_rutinas
 from .history import buscar_historial
 from .memory import (
     recordar,

@@ -13,6 +13,18 @@ import sys
 from typing import Any, Dict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# Las rutas relativas («la carpeta tools») se resuelven siempre desde el proyecto, igual que
+# con JotaPe.pyw, lo lances desde donde lo lances.
+os.chdir(os.path.dirname(os.path.abspath(__file__)))
+
+# Si la salida va a un archivo o a otro programa, Windows usa cp1252 y el primer emoji
+# hace caer el programa: se fuerza UTF-8 (lo que no se pueda mostrar se sustituye).
+for _flujo in (sys.stdout, sys.stderr):
+    if _flujo is not None and hasattr(_flujo, "reconfigure"):
+        try:
+            _flujo.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
 
 from config.settings import settings
 from core.history import get_history
@@ -368,12 +380,14 @@ def main() -> None:
         "--fondo", action="store_true",
         help="Segundo plano: icono junto al reloj, siempre escuchando (como JotaPe.pyw pero con consola).",
     )
+    parser.add_argument("--web", action="store_true", help="Abre la interfaz web local en el navegador (http://127.0.0.1:8765).")
+    parser.add_argument("--no-abrir", action="store_true", help="Con --web: no abrir el navegador automáticamente.")
     args = parser.parse_args()
 
     from core.logging_setup import setup_logging
 
     ruta_log = setup_logging()
-    modo = "segundo plano" if args.fondo else "GUI" if args.gui else "consola"
+    modo = "segundo plano" if args.fondo else "web" if args.web else "GUI" if args.gui else "consola"
     logging.getLogger(__name__).info("=== Inicio (%s) ===", modo)
     print(f"📝 Log: {ruta_log}")
 
@@ -382,6 +396,11 @@ def main() -> None:
 
         print(f"🎧 JotaPe en segundo plano: di «{settings.voice_wake_word}» o «JP». Icono junto al reloj para pausar o salir.")
         sys.exit(run_background())
+    if args.web:
+        from web.server import run_web
+
+        run_web(open_browser=not args.no_abrir)
+        return
     if args.gui:
         from gui.app import main as gui_main
 

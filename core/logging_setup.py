@@ -19,7 +19,7 @@ LOG_BACKUPS: int = 3
 LOG_FORMAT: str = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
 
 # Librerías muy habladoras que no aportan al log del agente.
-NOISY_LOGGERS = ("httpx", "httpcore", "openai", "urllib3", "primp", "ddgs")
+NOISY_LOGGERS = ("httpx", "httpcore", "openai", "urllib3", "primp", "ddgs", "faster_whisper", "PIL")
 
 
 def setup_logging() -> Path:

@@ -49,6 +49,16 @@ def historial_temporal(monkeypatch, tmp_path):
     return carpeta
 
 
+@pytest.fixture(autouse=True)
+def datos_temporales(monkeypatch, tmp_path):
+    """Preferencias de voz y rutinas en archivos temporales (nunca los de data/)."""
+    import core.routines as routines
+    import core.voice_prefs as voice_prefs
+
+    monkeypatch.setattr(voice_prefs, "PREFS_FILE", tmp_path / "voz.json")
+    monkeypatch.setattr(routines, "ROUTINES_FILE", tmp_path / "rutinas.json")
+
+
 @pytest.fixture
 def no_ollama(monkeypatch):
     """Evita que el agente contacte con Ollama al crearse."""
