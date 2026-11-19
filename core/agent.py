@@ -1,0 +1,340 @@
+"""
+Agente único (core/agent.py), usado tanto por la consola (main.py) como por la GUI.
+Combina las herramientas del registro (tools/) con las extensiones dinámicas
+(extensions/), inyecta sus docs.md en el System Prompt y resuelve el ciclo
+modelo -> tool_calls -> ejecución -> respuesta final, emitiendo eventos:
+
+  {"type": "delta", "text": ...}            fragmento de la respuesta (streaming)
+  {"type": "tool_call", "tool", "arguments"}
+  {"type": "tool_result", "tool", "result"}
+  {"type": "final", "message": ...}         respuesta completa
+  {"type": "error" | "cancelled", "message": ...}
+"""
+
+import json
+import logging
+import re
+from typing import Any, AsyncGenerator, Dict, List, Optional
+
+from openai import AsyncOpenAI
+
+from config.settings import settings
+from core import ollama_setup
+from core.context_manager import ContextManager
+from core.history import PAST_CONVERSATION_PATTERN, get_history, new_session_id, past_context
+from core.memory import get_memory
+from core.tool_executor import AskUserFn, ToolExecutor
+from extension_loader import ExtensionLoader, ExtensionLoadReport
+from tools.registry import get_global_registry
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_BASE_SYSTEM_PROMPT: str = (
+    "Eres un Agente de IA modular y autónomo especializado en desarrollo de software "
+    "y asistencia técnica. Responde siempre en español, de forma breve, clara y directa; "
+    "amplía solo si el usuario lo pide.\n"
+    "Usa herramientas SOLO cuando la petición necesite datos de este equipo (archivos, "
+    "carpetas) o de internet, o pida realizar una acción. Para preguntas generales, de "
+    "conocimiento o de programación, responde directamente sin llamar a ninguna herramienta.\n"
+    "Cuando uses una herramienta, basa tu respuesta en su resultado y respeta sus "
+    "reglas operativas documentadas.\n"
+    "Memoria: si el usuario pide que recuerdes algo, o comparte un dato duradero sobre sí "
+    "mismo (preferencias, rutas, proyectos, cómo quiere que trabajes), guárdalo con "
+    "'recordar'. Usa lo que recuerdas para personalizar tus respuestas sin que te lo repita."
+)
+
+CANCELLED_TOOL_RESULT: str = json.dumps({"error": "Ejecución cancelada por el usuario."}, ensure_ascii=False)
+
+# Grupos de herramientas opcionales: solo se envían al modelo si el mensaje los menciona.
+# Menos herramientas = prompt más corto, respuesta más rápida y menos confusiones del modelo.
+OPTIONAL_TOOL_GROUPS: Dict[str, re.Pattern[str]] = {
+    "tools.github": re.compile(
+        r"github|repo|pull ?request|\bprs?\b|issue|commit|rama|branch", re.IGNORECASE
+    ),
+    "tools.multimedia": re.compile(
+        r"imagen|image|foto|dibuj|audio|transcri|youtube|v[ií]deo|m[uú]sica|canci[oó]n|reproduc|escuchar|whisper|dall",
+        re.IGNORECASE,
+    ),
+    "tools.history": PAST_CONVERSATION_PATTERN,
+    "tools.desktop": re.compile(
+        r"\babr[eai]|abrir|inicia|lanza|ejecuta|aplicaci|programa|escrib|teclea|dicta|pega|ventana",
+        re.IGNORECASE,
+    ),
+}
+RECENT_USER_MESSAGES_FOR_TOOLS: int = 2
+
+
+class Agent:
+    def __init__(
+        self,
+        system_prompt: str = "",
+        model: Optional[str] = None,
+        max_iterations: int = 10,
+        extensions_dir: Optional[str] = None,
+        ask_user: Optional[AskUserFn] = None,
+    ) -> None:
+        self.base_url: str = settings.base_url
+        self.model: str = model or settings.model
+        if ollama_setup.is_ollama(self.base_url):
+            if settings.ollama_auto_ctx:
+                self.model = ollama_setup.prepare_model(self.base_url, self.model, settings.context_window_size)
+            ollama_setup.warm_up(self.base_url, self.model, settings.keep_alive)
+
+        self.client = AsyncOpenAI(api_key=settings.api_key or "ollama", base_url=self.base_url)
+        self.max_iterations: int = max_iterations
+        self.base_prompt: str = system_prompt.strip() or DEFAULT_BASE_SYSTEM_PROMPT
+
+        self.context = self._new_context()
+        self.extension_loader = ExtensionLoader(extensions_dir=extensions_dir)
+        self.tool_executor = ToolExecutor(extension_loader=self.extension_loader)
+        self.tool_executor.ask_user = ask_user
+        self._cancelled: bool = False
+        self.session_id: str = new_session_id()
+        self._nota_turno: Optional[str] = None  # contexto solo para el turno en curso
+        self.reload_extensions()
+
+    # ------------------------------------------------------------------ setup
+    @staticmethod
+    def _new_context() -> ContextManager:
+        # La ventana se comparte entre el historial y la respuesta: se reserva MAX_TOKENS para ésta.
+        return ContextManager(
+            max_tokens=max(1024, settings.context_window_size - settings.max_tokens),
+            auto_summarize_threshold=settings.auto_summarize_threshold,
+        )
+
+    @property
+    def load_report(self) -> ExtensionLoadReport:
+        return self.extension_loader.report
+
+    def _extra_body(self) -> Optional[Dict[str, Any]]:
+        if ollama_setup.is_ollama(self.base_url):
+            return {"keep_alive": settings.keep_alive}
+        return None
+
+    def get_system_prompt(self) -> str:
+        """Prompt base + memoria del usuario + manual de extensiones."""
+        partes = [
+            self.base_prompt,
+            get_memory().prompt_block(),
+            self._nota_turno,
+            self.load_report.consolidated_docs,
+        ]
+        return "\n\n".join(p for p in partes if p)
+
+    def set_base_prompt(self, prompt: str) -> None:
+        self.base_prompt = prompt.strip() or DEFAULT_BASE_SYSTEM_PROMPT
+        self.context.set_system_prompt(self.get_system_prompt())
+
+    def reload_extensions(self) -> ExtensionLoadReport:
+        """Re-escanea extensions/ en caliente y actualiza el System Prompt."""
+        report = self.extension_loader.load_all()
+        self.context.set_system_prompt(self.get_system_prompt())
+        return report
+
+    def get_tools(self, user_text: Optional[str] = None) -> List[Dict[str, Any]]:
+        """
+        Herramientas del registro + extensiones (las extensiones tienen prioridad).
+        Con 'user_text', los grupos opcionales solo se incluyen si el texto los menciona.
+        """
+        combinadas: Dict[str, Dict[str, Any]] = {}
+        registry = get_global_registry()
+        for tool_def in registry.to_openai_format():
+            nombre = tool_def["function"]["name"]
+            modulo = registry.get_tool(nombre)["function"].__module__
+            patron = OPTIONAL_TOOL_GROUPS.get(modulo)
+            if user_text is not None and patron is not None and not patron.search(user_text):
+                continue
+            combinadas[nombre] = tool_def
+        for ext_def in self.load_report.tools_definitions:
+            combinadas[ext_def["function"]["name"]] = ext_def
+        return list(combinadas.values())
+
+    def _texto_reciente_usuario(self) -> str:
+        mensajes = [m["content"] for m in self.context.get_history() if m["role"] == "user"]
+        return "\n".join(mensajes[-RECENT_USER_MESSAGES_FOR_TOOLS:])
+
+    # ----------------------------------------------------------- conversación
+    def cancel(self) -> None:
+        self._cancelled = True
+        self.tool_executor.cancel_all()
+
+    def reset(self) -> None:
+        """Empieza una conversación nueva (la anterior ya quedó guardada en el historial)."""
+        self.context.clear()
+        self._cancelled = False
+        self.session_id = new_session_id()
+
+    def save_history(self) -> None:
+        if not settings.history_enabled:
+            return
+        try:
+            get_history().save(self.session_id, self.context.export(), self.model)
+        except Exception as exc:  # el historial nunca debe romper la conversación
+            logger.warning("No se pudo guardar el historial: %s", exc)
+
+    def open_chat(self, chat_id: str) -> None:
+        """Reabre un chat del historial para continuarlo (los turnos nuevos se añaden a ese mismo chat)."""
+        self.load_context(get_history().load(chat_id))
+        self.session_id = chat_id
+
+    def get_context(self) -> ContextManager:
+        return self.context
+
+    def load_context(self, data: str) -> None:
+        """Carga un chat exportado conservando el System Prompt actual (con docs vigentes)."""
+        nuevo = self._new_context()
+        self.context = ContextManager.import_from(
+            data,
+            max_tokens=nuevo.max_tokens,
+            auto_summarize_threshold=nuevo.auto_summarize_threshold,
+        )
+        self.context.set_system_prompt(self.get_system_prompt())
+        self.session_id = new_session_id()  # un chat cargado de archivo se guarda como sesión nueva
+
+    async def _llamar_modelo(self, tools: List[Dict[str, Any]]) -> AsyncGenerator[Dict[str, Any], None]:
+        """
+        Llama al modelo en modo streaming. Emite {"type": "delta"} por cada fragmento de
+        texto y, al final, {"type": "_done", "content", "tool_calls"} con todo acumulado.
+        """
+        kwargs: Dict[str, Any] = {
+            "model": self.model,
+            "messages": self.context.get_messages(),
+            "temperature": settings.temperature,
+            "max_tokens": settings.max_tokens,
+            "stream": True,
+        }
+        if tools:
+            kwargs["tools"] = tools
+            kwargs["tool_choice"] = "auto"
+        extra = self._extra_body()
+        if extra:
+            kwargs["extra_body"] = extra
+
+        contenido: List[str] = []
+        llamadas: Dict[int, Dict[str, Any]] = {}
+
+        stream = await self.client.chat.completions.create(**kwargs)
+        async for chunk in stream:
+            if self._cancelled:
+                await stream.close()
+                break
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            if delta.content:
+                contenido.append(delta.content)
+                yield {"type": "delta", "text": delta.content}
+            for tc in delta.tool_calls or []:
+                actual = llamadas.setdefault(
+                    tc.index if tc.index is not None else len(llamadas),
+                    {"id": "", "type": "function", "function": {"name": "", "arguments": ""}},
+                )
+                if tc.id:
+                    actual["id"] = tc.id
+                if tc.function is not None:
+                    if tc.function.name:
+                        actual["function"]["name"] += tc.function.name
+                    if tc.function.arguments:
+                        actual["function"]["arguments"] += tc.function.arguments
+
+        tool_calls = [llamadas[i] for i in sorted(llamadas)]
+        for i, tc in enumerate(tool_calls):
+            tc["id"] = tc["id"] or f"call_{i}"
+        yield {"type": "_done", "content": "".join(contenido), "tool_calls": tool_calls}
+
+    async def run(self, user_input: str) -> AsyncGenerator[Dict[str, Any], None]:
+        """Ejecuta un turno y, pase lo que pase (respuesta, error o cancelación), lo guarda en el historial."""
+        get_history().active_session = self.session_id
+        try:
+            async for evento in self._run_turn(user_input):
+                yield evento
+        finally:
+            self._nota_turno = None
+            self.context.set_system_prompt(self.get_system_prompt())
+            self.save_history()
+
+    async def _run_turn(self, user_input: str) -> AsyncGenerator[Dict[str, Any], None]:
+        self._cancelled = False
+        logger.info("USUARIO: %s", user_input[:500])
+        self.context.add_user_message(user_input)
+        tools = self.get_tools(self._texto_reciente_usuario())
+
+        # Pregunta sobre chats anteriores: se busca aquí y se da el resultado en el prompt.
+        # Sin herramientas en este turno, el modelo no se distrae ni contradice lo encontrado.
+        self._nota_turno = past_context(user_input, exclude=self.session_id) if settings.history_enabled else None
+        if self._nota_turno:
+            logger.info("Contexto de chats anteriores añadido al turno.")
+            tools = []
+        self.context.set_extra_tokens(self.context.count_tokens(json.dumps(tools, ensure_ascii=False)))
+
+        for _ in range(self.max_iterations):
+            if self._cancelled:
+                yield {"type": "cancelled", "message": "Ejecución cancelada por el usuario."}
+                return
+
+            # La memoria puede cambiar a mitad de turno (recordar/olvidar): se refresca el prompt.
+            self.context.set_system_prompt(self.get_system_prompt())
+
+            resultado: Dict[str, Any] = {}
+            try:
+                async for evento in self._llamar_modelo(tools):
+                    if evento["type"] == "_done":
+                        resultado = evento
+                    else:
+                        yield evento
+            except Exception as exc:
+                logger.exception("Error en llamada al modelo: %s", exc)
+                yield {
+                    "type": "error",
+                    "message": f"No fue posible usar el modelo '{self.model}' en '{self.base_url}': {exc}",
+                }
+                return
+
+            content: str = resultado.get("content", "")
+            tool_calls: List[Dict[str, Any]] = resultado.get("tool_calls", [])
+
+            if self._cancelled and not tool_calls:
+                if content:
+                    self.context.add_assistant_message(content + " [cancelado]")
+                yield {"type": "cancelled", "message": "Ejecución cancelada por el usuario."}
+                return
+
+            if not tool_calls:
+                logger.info("AGENTE: %s", content[:500])
+                self.context.add_assistant_message(content)
+                yield {"type": "final", "message": content}
+                return
+
+            self.context.add_assistant_message(content, tool_calls)
+
+            for tc in tool_calls:
+                # Cada tool_call necesita su resultado, o la API rechaza el historial.
+                if self._cancelled:
+                    self.context.add_tool_result(tc["id"], CANCELLED_TOOL_RESULT)
+                    continue
+
+                nombre = tc["function"]["name"]
+                try:
+                    args = json.loads(tc["function"]["arguments"] or "{}")
+                    if not isinstance(args, dict):
+                        args = {}
+                except json.JSONDecodeError as exc:
+                    result: Dict[str, Any] = {"error": f"JSON inválido en llamada a herramienta: {exc}"}
+                    yield {"type": "tool_call", "tool": nombre, "arguments": {}}
+                else:
+                    yield {"type": "tool_call", "tool": nombre, "arguments": args}
+                    result = await self.tool_executor.execute(nombre, args, tc["id"])
+
+                self.context.add_tool_result(tc["id"], json.dumps(result, ensure_ascii=False, default=str))
+                yield {"type": "tool_result", "tool": nombre, "result": result}
+
+        yield {"type": "error", "message": "Se alcanzó el límite máximo de iteraciones."}
+
+    async def run_sync(self, user_input: str) -> str:
+        result = ""
+        async for event in self.run(user_input):
+            if event["type"] == "final":
+                result = event["message"]
+            elif event["type"] == "error":
+                result = f"Error: {event['message']}"
+        return result

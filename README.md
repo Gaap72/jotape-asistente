@@ -1,0 +1,136 @@
+# Agente de IA local
+
+Asistente en Python que conversa con un modelo local (Ollama) y usa herramientas:
+archivos, búsqueda web, GitHub, multimedia y YouTube. Funciona por consola o con ventana.
+
+## Instalación
+
+```bash
+python -m venv venv
+venv\Scripts\python -m pip install -r requirements.txt
+copy .env.example .env
+ollama pull llama3.1
+```
+
+## Uso
+
+```bash
+venv\Scripts\python main.py          # consola
+venv\Scripts\python main.py --gui    # ventana
+```
+
+Comandos en consola: `/tools`, `/docs`, `/reload`, `/clear`, `/ayuda`, `/salir`. `Ctrl+C` cancela el turno en curso.
+
+## Estructura
+
+| Ruta | Qué hace |
+| --- | --- |
+| `core/agent.py` | Agente único (consola y GUI): ciclo modelo → herramientas → respuesta |
+| `core/tool_executor.py` | Ejecuta herramientas y convierte los argumentos al tipo de su esquema |
+| `core/context_manager.py` | Historial; resume los turnos antiguos al acercarse al límite |
+| `tools/` | Herramientas integradas, registradas con `@tool` |
+| `extensions/<nombre>/` | Herramientas enchufables: `tool.py` (`TOOL_DEFINITION` + `run`) y `docs.md` opcional |
+| `core/security.py` | Carpetas permitidas, archivos sensibles y papelera |
+| `config/settings.py` | Configuración (lee `.env`) |
+
+## Añadir una herramienta
+
+- **Rápido:** una función con tipos en `tools/`, decorada con `@tool`. El docstring es lo que lee el modelo: una línea de descripción y una sección `Args:` con cada parámetro (los tests fallan si falta alguno):
+
+  ```python
+  @tool
+  def contar_lineas(path: str) -> int:
+      """Cuenta las líneas de un archivo de texto.
+
+      Args:
+          path: Ruta del archivo.
+      """
+  ```
+- **Enchufable:** una carpeta en `extensions/` con `tool.py` y `docs.md`; se recarga con `/reload` sin reiniciar.
+
+## Memoria
+
+El agente recuerda lo que le pidas entre sesiones («recuerda que mis proyectos están en…», «prefiero respuestas con ejemplos»). Los recuerdos se guardan en `data/memoria.json` (`MEMORY_FILE` en `.env`) y se añaden al prompt en cada petición, así que los usa sin buscarlos.
+
+- Herramientas del modelo: `recordar`, `buscar_memoria` y `olvidar` (este último pide confirmación).
+- Consola: `/memoria` lista los recuerdos, `/memoria texto` busca y `/olvidar N` borra el número N.
+- Ventana: menú **Memoria**, para ver y borrar recuerdos.
+- Si un dato ya existe, se actualiza en vez de duplicarse. En el prompt caben unos 2000 caracteres de recuerdos (los más recientes); el resto se encuentra con `buscar_memoria`.
+
+## Historial de chats
+
+Cada conversación se guarda sola en `data/chats/` (un archivo por chat) tras cada turno, también si hubo un error o la cancelaste. `HISTORY_ENABLED=false` lo desactiva.
+
+- Consola: `/historial` lista los últimos chats, `/historial texto` busca en todos, `/abrir <id>` reabre uno para continuarlo y `/clear` empieza uno nuevo.
+- Ventana: menú **Historial**, con buscador; doble clic para abrir y continuar, o botón para borrar.
+- **Preguntas sobre chats pasados** («¿qué te pregunté antes sobre git?», «¿qué me recomendaste la otra vez?»): el agente busca él mismo en el historial y pone lo encontrado en el prompt de ese turno. Lo hace así porque llama3.1 tendía a contradecir el resultado de la herramienta `buscar_historial`. La herramienta sigue disponible para búsquedas explícitas.
+
+## Voz
+
+Todo funciona en local y sin internet: **Whisper small** entiende lo que dices y **Piper** (voz `es_MX-claude-high`) responde hablando. Los modelos están en `models/` (~525 MB, fuera de git).
+
+```bash
+venv\Scripts\python main.py --voz     # arranca en modo manos libres
+```
+
+- **Manos libres:** di «**JotaPe**, …» y tu petición («JotaPe, ¿cuántos archivos hay en Descargas?»). Si solo dices «JotaPe», responde «¿Sí?» y escucha. «JotaPe, deja de escuchar» (o `Ctrl+C`) vuelve al teclado.
+- **Consola:** `/voz` dicta una frase; `/escuchar` activa el modo manos libres.
+- **Ventana:** botón **🎤 Hablar** (una frase) y casilla **👂 «JotaPe»** (manos libres).
+- Las respuestas a órdenes habladas se leen en voz alta, sin el código ni los enlaces («te dejo el código en pantalla»). Solo se leen las primeras `VOICE_MAX_CHARS`.
+- **Permisos por voz:** en manos libres, las acciones de riesgo se confirman hablando. Solo un «sí» claro autoriza; cualquier duda cuenta como «no».
+- Al empezar, mide el ruido ambiente durante medio segundo (mejor en silencio). Mientras el agente trabaja o habla, no escucha, para no oírse a sí mismo.
+- El nombre se cambia con `VOICE_WAKE_WORD` y sus variantes con `VOICE_WAKE_ALIASES`; Whisper escribe «JotaPe» también como «J.P.» o «Jota Pe». `VOICE_REPLY=false` desactiva la respuesta hablada.
+
+### Segundo plano (siempre listo)
+
+```bash
+venv\Scripts\pythonw JotaPe.pyw                                        # arrancar ahora, sin ventana
+powershell -ExecutionPolicy Bypass -File instalar_inicio.ps1           # que arranque al iniciar sesión
+powershell -ExecutionPolicy Bypass -File instalar_inicio.ps1 -Quitar   # quitarlo del inicio
+```
+
+Queda escuchando sin ventana, con un icono verde «JP» junto al reloj (clic: pausar o reanudar; menú: abrir registro, salir). Di «**JotaPe**» o «**JP**»: suena un pitido y atiende. Solo puede haber una copia a la vez. `python main.py --fondo` hace lo mismo con consola.
+
+### Escritorio y dictado
+
+| Dices | Hace |
+| --- | --- |
+| «JotaPe, abre Chrome» | Abre la aplicación (accesos del Escritorio y del menú Inicio, nombre aproximado: «antigraviti» → Antigravity) |
+| «JP, abre la carpeta Proyectos IA» | Abre la carpeta en el Explorador (busca en tus carpetas permitidas) |
+| «JotaPe, abre Antigravity y escribe lo siguiente…» | Abre la app, espera su ventana y **escribe todo lo que dictes** |
+| «JotaPe, escribe…» / «modo dictado» | Dicta en la ventana activa |
+| Durante el dictado: «nueva línea», «borra eso», «fin del dictado» | Salto de línea, borra el último fragmento, termina |
+| «JotaPe, escribe un correo diciendo que…» | Lo **redacta** el agente (no lo copia literal) |
+
+El texto se pega desde el portapapeles (rápido, con acentos y sin que el editor duplique comillas o paréntesis), y después se restaura lo que tenías copiado. Las herramientas del agente `abrir_aplicacion`, `listar_aplicaciones` y `escribir_texto` hacen lo mismo cuando se le pide por texto. Escribir en una terminal, o pulsar Enter, pide permiso.
+
+### Interrumpir y vocabulario
+
+- **Interrumpir:** mientras habla, «silencio» o «basta» lo callan, y «JotaPe, otra cosa» lo calla y atiende la nueva orden. Ignora las palabras de su propia respuesta, que el micrófono oye por el altavoz. `VOICE_BARGE_IN=false` lo desactiva.
+- **Vocabulario:** Whisper recibe una lista con el nombre, tus palabras, términos técnicos, tus carpetas y tus aplicaciones. Lo que oye mal se corrige contra esa lista («TOLS» → tools, «comit» → commit, «kominot» → KomiNote) sin tocar palabras corrientes. Para añadir palabras: `/vocabulario Ecclesia` o `VOICE_VOCABULARY` en `.env`.
+
+## Tests y log
+
+```bash
+venv\Scripts\python -m pip install -r requirements-dev.txt
+venv\Scripts\python -m pytest
+```
+
+Los tests no necesitan Ollama ni internet (el modelo se simula). El log está en `logs/agente.log`: cada mensaje, cada herramienta usada con sus argumentos, duración y resultado, y los errores con traceback. `LOG_LEVEL=DEBUG` en `.env` para más detalle.
+
+## Velocidad
+
+- **Contexto real de 8k:** el endpoint OpenAI de Ollama ignora `num_ctx` (usa 4096). Al arrancar se crea sola la variante `<modelo>-ctx8k` con los mismos pesos (`OLLAMA_AUTO_CTX`, `CONTEXT_WINDOW_SIZE`).
+- **Modelo siempre listo:** se precarga al arrancar y se mantiene cargado `KEEP_ALIVE` (30 min por defecto).
+- **Streaming:** la respuesta aparece mientras se genera.
+- **Menos herramientas por petición:** las de GitHub y multimedia solo se envían si el mensaje las menciona (≈1500 tokens en vez de ≈2700).
+- `MAX_TOKENS` limita la longitud de cada respuesta y se reserva dentro de la ventana de contexto.
+
+## Seguridad
+
+- **Carpetas permitidas:** solo se crea, modifica, mueve o borra dentro de `ALLOWED_DIRS` (`.env`). Las carpetas del sistema, `AppData` y `.ssh` siempre están bloqueadas.
+- **Confirmación:** antes de borrar, sobrescribir, mover, hacer peticiones POST/PUT/DELETE, tocar GitHub o generar imágenes de pago, el agente pregunta (`s/n` en consola, diálogo en la ventana). Se desactiva con `CONFIRM_ACTIONS=false`.
+- **Papelera:** `delete_file` manda a la Papelera de reciclaje; nada se borra para siempre.
+- **Secretos:** no lee ni busca dentro de `.env`, claves SSH, `.pem`/`.key` ni credenciales.
+
+Una herramienta propia puede pedir confirmación con `@tool(confirm=funcion)`; una extensión, definiendo `needs_confirmation(args)` en su `tool.py`. La función devuelve el texto a mostrar, o `None` si no hace falta preguntar.

@@ -1,0 +1,18 @@
+openai==2.54.0
+tiktoken==0.13.0
+requests==2.34.2
+python-dotenv==1.2.2
+ddgs==9.16.1
+Send2Trash==2.2.0
+# Opcional: reproducir videos de YouTube directamente
+pywhatkit==5.4
+# Voz (opcional): micrófono, Whisper local y voz Piper
+sounddevice==0.5.6
+faster-whisper==1.2.1
+piper-tts==1.8.0
+numpy==2.5.5
+# Segundo plano y escritorio (opcional): icono en la bandeja, teclado y portapapeles
+pystray==0.19.5
+pillow==12.3.0
+keyboard==0.13.5
+pyperclip==1.11.0

@@ -1,0 +1,59 @@
+from .registry import ToolRegistry, tool
+from .filesystem import (
+    read_file,
+    write_file,
+    list_files,
+    glob_files,
+    grep_files,
+    delete_file,
+    copy_file,
+    move_file,
+)
+from .web import (
+    fetch_url,
+    search_web,
+    download_file,
+)
+from .github import (
+    github_api,
+    github_search,
+    github_get_file,
+    github_create_pr,
+)
+from .desktop import abrir_aplicacion, escribir_texto, listar_aplicaciones
+from .history import buscar_historial
+from .memory import (
+    recordar,
+    olvidar,
+    buscar_memoria,
+)
+from .multimedia import (
+    transcribe_audio,
+    generate_image,
+    analyze_image,
+    reproducir_youtube,
+)
+
+__all__ = [
+    "ToolRegistry",
+    "tool",
+    "read_file",
+    "write_file",
+    "list_files",
+    "glob_files",
+    "grep_files",
+    "delete_file",
+    "copy_file",
+    "move_file",
+    "fetch_url",
+    "search_web",
+    "download_file",
+    "github_api",
+    "github_search",
+    "github_get_file",
+    "github_create_pr",
+    "transcribe_audio",
+    "generate_image",
+    "analyze_image",
+    "reproducir_youtube",
+]

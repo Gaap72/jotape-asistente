@@ -1,0 +1,15 @@
+venv/
+.venv/
+__pycache__/
+*.pyc
+.env
+chats/
+.papelera/
+*.log
+logs/
+data/
+
+# Copia de otro proyecto, no es parte del asistente
+trabajador-definitivo/
+tests/_tmp/
+models/

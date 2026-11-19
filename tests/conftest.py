@@ -1,0 +1,56 @@
+"""Fixtures comunes. Ningún test necesita Ollama ni internet."""
+
+import shutil
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_DIR))
+
+from config.settings import settings  # noqa: E402
+import core.security as security  # noqa: E402
+
+
+@pytest.fixture
+def sandbox(monkeypatch):
+    """
+    Carpeta temporal DENTRO del proyecto como única carpeta permitida.
+    (El tmp_path de pytest está en AppData, que la seguridad bloquea siempre.)
+    La papelera se redirige a una carpeta local para no llenar la Papelera real.
+    """
+    base = PROJECT_DIR / "tests" / "_tmp" / uuid.uuid4().hex[:8]
+    zona = base / "zona"
+    zona.mkdir(parents=True)
+    monkeypatch.setattr(settings, "allowed_dirs", [str(zona)])
+    monkeypatch.setattr(settings, "confirm_actions", True)
+    monkeypatch.setattr(security, "FALLBACK_TRASH_DIR", base / "papelera")
+    monkeypatch.setitem(sys.modules, "send2trash", None)  # fuerza la papelera local
+    yield zona
+    shutil.rmtree(base, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def memoria_temporal(monkeypatch, tmp_path):
+    """Cada test usa su propio archivo de memoria (nunca data/memoria.json real)."""
+    ruta = tmp_path / "memoria.json"
+    monkeypatch.setattr(settings, "memory_file", str(ruta))
+    return ruta
+
+
+@pytest.fixture(autouse=True)
+def historial_temporal(monkeypatch, tmp_path):
+    """Cada test usa su propia carpeta de historial (nunca data/chats real)."""
+    carpeta = tmp_path / "chats"
+    monkeypatch.setattr(settings, "history_dir", str(carpeta))
+    monkeypatch.setattr(settings, "history_enabled", True)
+    return carpeta
+
+
+@pytest.fixture
+def no_ollama(monkeypatch):
+    """Evita que el agente contacte con Ollama al crearse."""
+    monkeypatch.setattr(settings, "base_url", "http://modelo-falso.invalid/v1")
+    monkeypatch.setattr(settings, "ollama_auto_ctx", False)

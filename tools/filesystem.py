@@ -1,0 +1,216 @@
+"""
+Herramientas de sistema de archivos.
+Lectura libre salvo secretos; escritura solo en carpetas permitidas; las acciones
+que borran o sobrescriben piden confirmación (ver core/security.py).
+"""
+
+import fnmatch
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from core.security import ensure_readable, ensure_writable, is_sensitive, move_to_trash, resolve
+from tools.registry import tool
+
+GREP_MAX_RESULTS: int = 500
+SKIP_DIRS = frozenset({".git", "node_modules", "venv", ".venv", "__pycache__"})
+
+
+# ------------------------------------------------- reglas de confirmación
+def _confirm_write(args: Dict[str, Any]) -> Optional[str]:
+    ruta = resolve(args.get("path", ""))
+    if ruta.exists():
+        return f"Sobrescribir el archivo existente '{ruta}'"
+    return None
+
+
+def _confirm_delete(args: Dict[str, Any]) -> Optional[str]:
+    ruta = resolve(args.get("path", ""))
+    tipo = "la carpeta (y todo su contenido)" if ruta.is_dir() else "el archivo"
+    return f"Mandar a la Papelera {tipo} '{ruta}'"
+
+
+def _confirm_move(args: Dict[str, Any]) -> Optional[str]:
+    origen, destino = resolve(args.get("src", "")), resolve(args.get("dst", ""))
+    aviso = " (el destino ya existe y se reemplazará)" if destino.exists() else ""
+    return f"Mover '{origen}' a '{destino}'{aviso}"
+
+
+def _confirm_copy(args: Dict[str, Any]) -> Optional[str]:
+    destino = resolve(args.get("dst", ""))
+    if destino.exists():
+        return f"Copiar sobre '{destino}', que ya existe y se reemplazará"
+    return None
+
+
+# ------------------------------------------------------------- lectura
+@tool
+def read_file(path: str, offset: int = 0, limit: Optional[int] = None) -> str:
+    """Lee un archivo de texto y devuelve su contenido con números de línea.
+
+    Args:
+        path: Ruta del archivo (absoluta o relativa).
+        offset: Número de líneas a saltar desde el inicio.
+        limit: Máximo de líneas a devolver; vacío para todas.
+    """
+    full_path = ensure_readable(path)
+    if not full_path.exists():
+        raise FileNotFoundError(f"File not found: {path}")
+    if not full_path.is_file():
+        raise ValueError(f"Not a file: {path}")
+
+    with open(full_path, "r", encoding="utf-8", errors="replace") as f:
+        lines = f.readlines()
+
+    if offset > 0:
+        lines = lines[offset:]
+    if limit is not None:
+        lines = lines[:limit]
+
+    return "".join(f"{i + offset + 1}: {line}" for i, line in enumerate(lines))
+
+
+@tool
+def list_files(path: str = ".", recursive: bool = False) -> List[str]:
+    """Lista los archivos de una carpeta.
+
+    Args:
+        path: Carpeta a listar.
+        recursive: true para incluir subcarpetas.
+    """
+    full_path = resolve(path)
+    if not full_path.exists():
+        raise FileNotFoundError(f"Directory not found: {path}")
+    if not full_path.is_dir():
+        raise ValueError(f"Not a directory: {path}")
+
+    files = []
+    if recursive:
+        for root, dirs, filenames in os.walk(full_path):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+            for f in filenames:
+                files.append(str(Path(root).relative_to(full_path) / f))
+    else:
+        for f in full_path.iterdir():
+            if f.is_file():
+                files.append(f.name)
+    return sorted(files)
+
+
+@tool
+def glob_files(pattern: str, root: str = ".") -> List[str]:
+    """Busca archivos por patrón de nombre (p. ej. '*.py') dentro de una carpeta y sus subcarpetas.
+
+    Args:
+        pattern: Patrón glob, por ejemplo '*.py' o 'test_*.txt'.
+        root: Carpeta donde buscar.
+    """
+    full_root = resolve(root)
+    matches = []
+    for path in full_root.rglob(pattern):
+        if path.is_file() and not SKIP_DIRS.intersection(path.parts):
+            matches.append(str(path.relative_to(full_root)))
+    return sorted(matches)
+
+
+@tool
+def grep_files(pattern: str, path: str = ".", include: Optional[str] = None) -> List[str]:
+    """Busca un texto o expresión regular dentro de los archivos de una carpeta. Devuelve 'archivo:línea: texto'.
+
+    Args:
+        pattern: Texto o expresión regular a buscar.
+        path: Carpeta donde buscar.
+        include: Filtro de nombre de archivo, por ejemplo '*.py'.
+    """
+    full_path = resolve(path)
+    results: List[str] = []
+    regex = re.compile(pattern)
+
+    for file_path in full_path.rglob("*"):
+        if not file_path.is_file() or SKIP_DIRS.intersection(file_path.parts):
+            continue
+        if is_sensitive(file_path):
+            continue
+        if include and not fnmatch.fnmatch(file_path.name, include):
+            continue
+        try:
+            with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+                for i, line in enumerate(f, 1):
+                    if regex.search(line):
+                        rel = file_path.relative_to(full_path)
+                        results.append(f"{rel}:{i}: {line.rstrip()}")
+                        if len(results) >= GREP_MAX_RESULTS:
+                            results.append(f"... (se alcanzó el máximo de {GREP_MAX_RESULTS} resultados)")
+                            return results
+        except Exception:
+            continue
+    return results
+
+
+# ------------------------------------------------------------ escritura
+@tool(confirm=_confirm_write)
+def write_file(path: str, content: str) -> str:
+    """Crea o sobrescribe un archivo de texto con el contenido indicado. Crea las carpetas que falten.
+
+    Args:
+        path: Ruta del archivo a escribir.
+        content: Texto completo que tendrá el archivo.
+    """
+    full_path = ensure_writable(path)
+    full_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(full_path, "w", encoding="utf-8") as f:
+        f.write(content)
+    return f"Written {len(content)} characters to {full_path}"
+
+
+@tool(confirm=_confirm_delete)
+def delete_file(path: str) -> str:
+    """Manda un archivo o carpeta a la Papelera de reciclaje.
+
+    Args:
+        path: Ruta del archivo o carpeta a borrar.
+    """
+    full_path = ensure_writable(path)
+    if not full_path.exists():
+        raise FileNotFoundError(f"File not found: {path}")
+    destino = move_to_trash(full_path)
+    return f"Moved {full_path} to {destino}"
+
+
+@tool(confirm=_confirm_copy)
+def copy_file(src: str, dst: str) -> str:
+    """Copia un archivo o carpeta a otra ruta.
+
+    Args:
+        src: Ruta de origen.
+        dst: Ruta de destino.
+    """
+    src_path = ensure_readable(src)
+    dst_path = ensure_writable(dst)
+    if not src_path.exists():
+        raise FileNotFoundError(f"Source not found: {src}")
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    if src_path.is_dir():
+        shutil.copytree(src_path, dst_path, dirs_exist_ok=True)
+    else:
+        shutil.copy2(src_path, dst_path)
+    return f"Copied {src_path} to {dst_path}"
+
+
+@tool(confirm=_confirm_move)
+def move_file(src: str, dst: str) -> str:
+    """Mueve o renombra un archivo o carpeta.
+
+    Args:
+        src: Ruta actual.
+        dst: Ruta nueva.
+    """
+    src_path = ensure_writable(src)
+    dst_path = ensure_writable(dst)
+    if not src_path.exists():
+        raise FileNotFoundError(f"Source not found: {src}")
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(src_path), str(dst_path))
+    return f"Moved {src_path} to {dst_path}"
