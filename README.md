@@ -42,6 +42,7 @@ Comandos en consola: `/tools`, `/docs`, `/reload`, `/clear`, `/ayuda`, `/salir`.
 | `core/background.py`, `JotaPe.pyw` | Segundo plano con icono, avisos y una sola copia |
 | `web/` | Interfaz web local (Flask) |
 | `core/timers.py`, `core/diagnostics.py` | Hora, fecha y temporizadores; diagnóstico del equipo |
+| `core/reminders.py`, `core/notes.py` | Recordatorios con fecha (y su programador) y notas rápidas |
 | `instalar.ps1`, `migrar.py`, `evaluar.py` | Instalar en un equipo, respaldo para otra PC, comparar modelos |
 | `config/settings.py` | Configuración (lee `.env`) |
 
@@ -68,7 +69,28 @@ Comandos en consola: `/tools`, `/docs`, `/reload`, `/clear`, `/ayuda`, `/salir`.
 - El historial (buscar, reabrir, borrar) y la memoria (ver, olvidar) en el lateral.
 - Los permisos en un diálogo; si cierras la página a medio permiso, cuenta como «no».
 
+**Voz en la web:**
+- **🎤:** pulsa, habla y vuelve a pulsar. El audio se transcribe en tu PC con Whisper (en la GPU, ~0,2 s) y se envía.
+- **🔊 Voz:** lee las respuestas por los altavoces de este equipo.
+
 Solo escucha en tu PC. Las peticiones que cambian algo exigen una cabecera propia y un `Host` local, para que ninguna web abierta en tu navegador pueda darle órdenes.
+
+## Recordatorios, notas y temporizadores
+
+| Dices o escribes | Hace |
+| --- | --- |
+| «recuérdame mañana a las 8 entregar la tarea», «el viernes a las 3 la junta», «hoy a las 5 y media de la tarde…», «en 2 horas…», «el 25 de diciembre…» | Crea un **recordatorio** en `data/recordatorios.json` |
+| «¿qué recordatorios tengo?» | Te los lee |
+| «recuérdame comprar leche» (sin fecha) | Te pregunta «¿cuándo te lo recuerdo?» |
+| «anota: estudiar árboles binarios», «toma nota de…», «apunta…» | Guarda una **nota** con fecha en `data/notas.md` |
+| «lee mis notas», «abre mis notas» | Te lee las últimas 5 o abre el archivo |
+| «pon un temporizador de 10 minutos», «¿cuánto falta?», «cancela el temporizador» | **Temporizador** (no sobrevive a un reinicio) |
+
+- **Avisos:** suenan y muestran un aviso; en segundo plano, además, se dicen en voz alta.
+- **Equipo apagado:** si estaba apagado a esa hora, el recordatorio avisa al encender como «atrasado».
+- **Sin duplicados:** solo un JotaPe abierto avisa, aunque tengas a la vez el segundo plano y la web.
+- **Valores por defecto:** sin hora, a las 9 de la mañana. Con día pero sin «de la tarde», las horas de 1 a 6 se entienden de la tarde («mañana a las 3» = 15:00).
+- **Siempre se ejecutan:** «recuerda que…» (memoria), «anota…» (notas) y «recuérdame…» (recordatorios), aunque el modelo no llame a la herramienta.
 
 ## Memoria
 
@@ -111,6 +133,10 @@ powershell -ExecutionPolicy Bypass -File instalar_inicio.ps1           # que arr
 powershell -ExecutionPolicy Bypass -File instalar_inicio.ps1 -Quitar   # quitarlo del inicio
 ```
 
+- **Ollama:** si está cerrado, JotaPe lo abre solo (~8 s; `OLLAMA_AUTOSTART`).
+- **Si el asistente se cae,** un vigilante lo vuelve a arrancar, esperando un poco más cada vez. Si se cae más de 5 veces en 10 minutos, se rinde para no entrar en bucle.
+- **Si lo cierras desde el icono,** no se reinicia.
+
 Queda escuchando sin ventana, con un icono verde «JP» junto al reloj (clic: pausar o reanudar; menú: abrir registro, salir). Di «**JotaPe**» o «**JP**»: suena un pitido y atiende. Solo puede haber una copia a la vez. `python main.py --fondo` hace lo mismo con consola.
 
 ### Escritorio y dictado
@@ -119,6 +145,7 @@ Queda escuchando sin ventana, con un icono verde «JP» junto al reloj (clic: pa
 | --- | --- |
 | «JotaPe, abre Chrome» | Abre la aplicación (accesos del Escritorio y del menú Inicio, nombre aproximado: «antigraviti» → Antigravity) |
 | «JP, abre la carpeta Proyectos IA» | Abre la carpeta en el Explorador (busca en tus carpetas permitidas) |
+| «abre prpyecto IA en Antigravity», «abre KomiNote con Visual Studio Code» | Abre la carpeta o proyecto **con esa aplicación** (lee el programa real del acceso directo; con VS Code usa el comando `code`) |
 | «JotaPe, abre Antigravity y escribe lo siguiente…» | Abre la app, espera su ventana y **escribe todo lo que dictes** |
 | «JotaPe, escribe…» / «modo dictado» | Dicta en la ventana activa |
 | Durante el dictado: «nueva línea», «borra eso», «fin del dictado» | Salto de línea, borra el último fragmento, termina |

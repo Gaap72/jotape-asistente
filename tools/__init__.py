@@ -22,6 +22,7 @@ from .github import (
 )
 from .desktop import (
     abrir_aplicacion,
+    abrir_en_aplicacion,
     escribir_texto,
     leer_pantalla,
     listar_aplicaciones,
@@ -29,6 +30,8 @@ from .desktop import (
     pulsar_atajo,
     ventana,
 )
+from .notes import anotar, borrar_nota, ver_notas
+from .reminders import borrar_recordatorio, crear_recordatorio, ver_recordatorios
 from .routines import ejecutar_rutina, listar_rutinas
 from .timers import cancelar_temporizadores, poner_temporizador, ver_temporizadores
 from .history import buscar_historial

@@ -23,7 +23,9 @@
   header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
   .logo { width: 32px; height: 32px; border-radius: 50%; background: #22a05a; color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 13px; }
   header h1 { font-size: 16px; margin: 0; }
-  .meta { color: var(--muted); font-size: 13px; margin-left: auto; }
+  .meta { color: var(--muted); font-size: 13px; }
+  #meta { margin-left: auto; }
+  #mic.grabando { background: var(--bad); border-color: var(--bad); color: #fff; }
   button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
   button:hover { border-color: var(--accent); }
   button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -70,6 +72,7 @@
   <div class="logo">JP</div>
   <h1>JotaPe</h1>
   <span class="meta" id="meta">conectando…</span>
+  <label class="meta" title="Leer las respuestas por los altavoces de este equipo"><input type="checkbox" id="leer"> 🔊 Voz</label>
   <button id="nuevo" title="Empieza una conversación nueva (la actual queda en el historial)">Nuevo chat</button>
 </header>
 <main>
@@ -82,6 +85,7 @@
     <div id="mensajes"></div>
     <form id="form">
       <textarea id="texto" rows="1" placeholder="Escribe a JotaPe… (Enter envía, Shift+Enter nueva línea)" autofocus></textarea>
+      <button type="button" id="mic" title="Hablar (pulsa para empezar y otra vez para enviar)">🎤</button>
       <button type="button" id="cancelar" disabled>Cancelar</button>
       <button class="primary" id="enviar">Enviar</button>
     </form>
@@ -184,6 +188,7 @@ async function enviar(texto) {
         } else if (e.type === "final") {
           if (!actual && e.message) burbuja("assistant", md(e.message));
           actual = null;
+          if ($("leer").checked && e.message) fetch("/api/hablar", { method: "POST", headers: H, body: JSON.stringify({ texto: e.message }) });
         } else if (e.type === "confirm") {
           permisoId = e.id; $("permiso-texto").textContent = `[${e.tool}] ${e.action}`; $("permiso").showModal();
         } else if (e.type === "error") {
@@ -210,7 +215,37 @@ async function responderPermiso(permitir) {
 $("form").onsubmit = (e) => { e.preventDefault(); const t = $("texto").value; $("texto").value = ""; enviar(t); };
 $("texto").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("form").requestSubmit(); } };
 $("texto").oninput = (e) => { e.target.style.height = "auto"; e.target.style.height = e.target.scrollHeight + "px"; };
-$("cancelar").onclick = () => fetch("/api/cancelar", { method: "POST", headers: H });
+$("cancelar").onclick = () => { fetch("/api/cancelar", { method: "POST", headers: H }); fetch("/api/callar", { method: "POST", headers: H }); };
+
+// ---------------------------------------------------------------- micrófono
+let grabadora = null, trozos = [];
+async function alternarMicrofono() {
+  if (grabadora && grabadora.state === "recording") { grabadora.stop(); return; }
+  if (ocupado) return;
+  let flujo;
+  try { flujo = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+  catch (err) { return burbuja("error", esc("No tengo permiso para usar el micrófono: " + err.message)); }
+  trozos = [];
+  grabadora = new MediaRecorder(flujo);
+  grabadora.ondataavailable = (ev) => ev.data.size && trozos.push(ev.data);
+  grabadora.onstop = async () => {
+    flujo.getTracks().forEach((t) => t.stop());
+    $("mic").classList.remove("grabando"); $("mic").textContent = "⏳";
+    try {
+      const resp = await fetch("/api/voz", { method: "POST", headers: { "X-JotaPe": "1", "Content-Type": "application/octet-stream" },
+                                             body: new Blob(trozos, { type: grabadora.mimeType }) });
+      const r = await resp.json();
+      if (!r.ok) burbuja("error", esc(r.error));
+      else if (r.texto.trim()) enviar(r.texto.trim());
+      else burbuja("tool", "🎤 No oí nada.");
+    } finally { $("mic").textContent = "🎤"; }
+  };
+  grabadora.start(); $("mic").classList.add("grabando"); $("mic").textContent = "⏹";
+}
+$("mic").onclick = alternarMicrofono;
+try { $("leer").checked = localStorage.getItem("jotape-leer") === "1"; } catch (e) {}
+$("leer").onchange = () => { try { localStorage.setItem("jotape-leer", $("leer").checked ? "1" : "0"); } catch (e) {}
+                             if (!$("leer").checked) fetch("/api/callar", { method: "POST", headers: H }); };
 $("si").onclick = () => responderPermiso(true);
 $("no").onclick = () => responderPermiso(false);
 $("permiso").oncancel = (e) => { e.preventDefault(); responderPermiso(false); };

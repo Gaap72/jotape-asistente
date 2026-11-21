@@ -84,6 +84,8 @@ OPTIONAL_TOOL_GROUPS: Dict[str, re.Pattern[str]] = {
         re.IGNORECASE,
     ),
     "tools.history": PAST_CONVERSATION_PATTERN,
+    "tools.notes": re.compile(r"\bnotas?\b|anota|apunta|apuntes", re.IGNORECASE),
+    "tools.reminders": re.compile(r"recu[eé]rdame|recordatorio|av[ií]same (el|ma[nñ]ana|hoy|a las)", re.IGNORECASE),
     "tools.timers": re.compile(r"temporizador|av[ií]same en|alarma|cron[oó]metro|cuenta atr[aá]s|cu[aá]nto falta", re.IGNORECASE),
     "tools.routines": re.compile(r"rutina|sube los cambios|compila|commit|\bpush\b|tests?\b|repositorio", re.IGNORECASE),
     "tools.desktop": re.compile(
@@ -99,7 +101,17 @@ SCREEN_RE = re.compile(
     re.IGNORECASE,
 )
 REMEMBER_RE = re.compile(
-    r"^(?:oye[, ]+)?(?:por favor[, ]+)?(?:recuerda|recuérdate de|acuérdate de|anota|apunta|guarda en tu memoria)\s+que\s+(?P<dato>.+)$",
+    r"^(?:oye[, ]+)?(?:por favor[, ]+)?(?:recuerda|recuérdate de|acuérdate de|guarda en tu memoria)\s+que\s+(?P<dato>.+)$",
+    re.IGNORECASE | re.DOTALL,
+)
+REMINDER_RE = re.compile(
+    r"^(?:oye[, ]+)?(?:por favor[, ]+)?(?:recu[eé]rdame|pon(?:me)? un recordatorio|crea un recordatorio)\b",
+    re.IGNORECASE,
+)
+# Notas: «anota…», «toma nota de…», «apunta…», «nueva nota:…» (la memoria es «recuerda que…»).
+NOTE_RE = re.compile(
+    r"^(?:oye[, ]+)?(?:por favor[, ]+)?(?:anota(?: en (?:mis|las) notas)?|apunta|toma nota(?: de(?: que)?)?|nueva nota|agrega una nota)"
+    r"\s*[:,]?\s*(?:que\s+)?(?P<nota>.+)$",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -116,6 +128,8 @@ class Agent:
         self.base_url: str = settings.base_url
         self.model: str = model or settings.model
         if ollama_setup.is_ollama(self.base_url):
+            if settings.ollama_autostart:
+                ollama_setup.ensure_running(self.base_url)
             if settings.ollama_auto_ctx:
                 self.model = ollama_setup.prepare_model(self.base_url, self.model, settings.context_window_size)
             ollama_setup.warm_up(self.base_url, self.model, settings.keep_alive)
@@ -319,6 +333,22 @@ class Agent:
 
         # «Recuerda que…» se guarda siempre, sin depender del modelo: en las pruebas, un modelo
         # respondió «lo he guardado» sin llamar a la herramienta. El modelo ve el resultado y contesta.
+        # «Recuérdame mañana a las 8…» se crea siempre, sin depender del modelo.
+        if REMINDER_RE.match(user_input.strip()):
+            from core import reminders
+
+            cuando = reminders.parse_when(user_input)
+            if cuando is not None and reminders.extract_what(user_input, cuando):
+                async for evento in self._forced_tool_call(
+                    "crear_recordatorio", {"cuando": user_input, "texto": reminders.extract_what(user_input, cuando)}
+                ):
+                    yield evento
+
+        nota = NOTE_RE.match(user_input.strip())
+        if nota and len(nota.group("nota").split()) >= 2:
+            async for evento in self._forced_tool_call("anotar", {"texto": nota.group("nota").strip()}):
+                yield evento
+
         dato = REMEMBER_RE.match(user_input.strip())
         if dato and len(dato.group("dato").split()) >= 2:
             async for evento in self._forced_tool_call("recordar", {"texto": dato.group("dato").strip(" .")}):

@@ -26,7 +26,7 @@ from core.voice import find_wake_word, normalize
 logger = logging.getLogger(__name__)
 
 _OPEN = r"(?:abre|abrir|abreme|ábreme|inicia|lanza|ejecuta|pon)"
-_WRITE = r"(?:escribe|escribir|escribas|dicta|dictar|teclea|anota|apunta)"
+_WRITE = r"(?:escribe|escribir|escribas|dicta|dictar|teclea)"  # «anota/apunta» son notas
 _FILLER = r"^\s*(?:lo siguiente|esto|lo que te diga|lo que te dicte|que|:|,|\.)*\s*"
 
 # Tras «y», Whisper a veces oye «describe» en vez de «escribe» (medido con voz sintética).
@@ -37,6 +37,10 @@ WINDOW_RE = re.compile(
     r"^\s*(?:por favor\s+)?(?P<verbo>cambia a|ve a|pasa a|enfoca|mu[eé]strame|minimiza|maximiza|restaura|cierra)\s*(?P<w>[^?!]*?)[\s.!]*$",
     re.IGNORECASE,
 )
+REMINDERS_LIST_RE = re.compile(r"^(?:que|cuales|mis) recordatorios(?: tengo| hay)?$|^(?:dime|lee) (?:mis|los) recordatorios$")
+NOTES_OPEN_RE = re.compile(r"^(?:abre|abrir|muestrame|ensename) (?:mis|las) notas$")
+NOTES_READ_RE = re.compile(r"^(?:lee|leeme|dime|repasa) (?:mis|las) (?:ultimas )?notas$|^que notas tengo$|^mis notas$")
+NOTES_TO_READ: int = 5
 # Frase completa: «¿qué hora es en Japón?» no es la hora local y va al agente.
 _SUFIJO = r"(?: ahora| ahorita| por favor| jotape| jp)*$"
 TIME_RE = re.compile(r"^(?:oye )?(?:que hora es|que horas son|dime la hora|me dices la hora|la hora)" + _SUFIJO)
@@ -45,6 +49,10 @@ TIMER_RE = re.compile(r"\b(?:temporizador|avisame en|cuenta|alarma en|recuerdame
 TIMER_CANCEL_RE = re.compile(r"\b(?:cancela|quita|borra|para|deten)\b.*\btemporizador")
 TIMER_LIST_RE = re.compile(r"\b(?:cuanto falta|cuanto queda|que temporizadores)\b")
 THIS_WINDOW = frozenset({"", "esta", "esto", "ventana", "la ventana", "esta ventana", "la ventana actual", "todo"})
+OPEN_IN_RE = re.compile(
+    r"^\s*(?:por favor\s+)?(?:abre|abrir|abreme|ábreme)\s+(?:la carpeta |el proyecto |la |el )?(?P<objetivo>.+?)\s+(?:en|con)\s+(?:el |la )?(?P<app>[^,.?!]+?)[\s.!]*$",
+    re.IGNORECASE,
+)
 FOLDER_RE = re.compile(r"^(?:la |el )?(?:carpeta|directorio)\s+(?:de\s+)?(?P<carpeta>.+)$", re.IGNORECASE)
 WRITE_RE = re.compile(rf"^\s*(?:por favor\s+)?(?:{_WRITE}|modo dictado|empieza a escribir|ponte a escribir)\b(?P<resto>.*)$", re.IGNORECASE | re.DOTALL)
 OPEN_RE = re.compile(rf"^\s*(?:por favor\s+)?{_OPEN}\s+(?:el |la |los |las |la aplicaci[oó]n |el programa )?(?P<app>[^,.?!]+?)[\s.!]*$", re.IGNORECASE)
@@ -94,6 +102,22 @@ def parse_intent(orden: str) -> Optional[VoiceIntent]:
         for patron, cambio in VOICE_CHANGES:
             if patron.search(plano):
                 return VoiceIntent("voice", text=cambio)
+    from core.agent import REMINDER_RE
+
+    if REMINDER_RE.match(orden.strip()):
+        return VoiceIntent("reminder", text=orden.strip())
+    if REMINDERS_LIST_RE.search(plano):
+        return VoiceIntent("reminders_list")
+    # Notas antes que el dictado: «anota: …» es una nota, no escribir en la ventana.
+    from core.agent import NOTE_RE
+
+    nota = NOTE_RE.match(orden.strip())
+    if nota and len(nota.group("nota").split()) >= 2:
+        return VoiceIntent("note", text=nota.group("nota").strip())
+    if NOTES_OPEN_RE.search(plano):
+        return VoiceIntent("notes_open")
+    if NOTES_READ_RE.search(plano):
+        return VoiceIntent("notes_read")
     m = OPEN_AND_WRITE_RE.match(orden)
     if m:
         if COMPOSE_RE.search(m.group("resto")):
@@ -140,6 +164,13 @@ def parse_intent(orden: str) -> Optional[VoiceIntent]:
         if normalize(ventana) in THIS_WINDOW:
             ventana = ""
         return VoiceIntent("window", app=ventana, text=accion)
+    m = OPEN_IN_RE.match(orden)
+    if m:
+        # «abre prpyecto IA en Antigravity»: solo si la carpeta y la app existen de verdad
+        # (así «abre Chrome en otra pestaña» no se confunde).
+        objetivo, app = m.group("objetivo").strip(" .,"), m.group("app").strip(" .,")
+        if desktop.find_folder(objetivo) is not None and desktop.find_apps(app):
+            return VoiceIntent("open_in", app=app, text=objetivo)
     m = OPEN_RE.match(orden)
     # Solo nombres cortos: «abre la carpeta de descargas y dime…» es tarea del agente.
     if m and len(m.group("app").split()) <= 5 and " y " not in f" {m.group('app')} ":
@@ -269,6 +300,57 @@ def handle_intent(
         log(f"🔊 Voz: {describe(prefs)}")
         voz.say(frase, interruptible=False)
         return
+    if intento.kind in ("reminder", "reminders_list"):
+        from core import reminders
+
+        if intento.kind == "reminders_list":
+            pendientes = reminders.pending()
+            frase = ("No tienes recordatorios." if not pendientes else
+                     " ".join(f"{reminders.speak_when(r.momento).capitalize()}: {r.texto}." for r in pendientes[:5]))
+            log(f"⏰ {frase}")
+            voz.say(frase)
+            return
+        texto = intento.text
+        cuando = reminders.parse_when(texto)
+        if cuando is None:
+            voz.say("¿Cuándo te lo recuerdo?", interruptible=False)
+            respuesta = voz.hear(start_timeout=8.0, stop=stop)
+            texto = f"{texto} {respuesta}"
+            # La fecha se busca en el texto unido: así sus posiciones sirven para recortarla de lo que hay que recordar.
+            cuando = reminders.parse_when(texto) if respuesta else None
+        que = reminders.extract_what(texto, cuando) if cuando else ""
+        if cuando is None or not que:
+            frase = "No entendí cuándo o qué recordarte. Dímelo así: recuérdame mañana a las 8 entregar la tarea."
+        else:
+            try:
+                r = reminders.add_reminder(cuando.momento, que)
+                frase = f"Te lo recordaré {reminders.speak_when(r.momento)}: {r.texto}."
+            except ValueError as exc:
+                frase = str(exc)
+        log(f"⏰ {frase}")
+        voz.say(frase, interruptible=False)
+        return
+    if intento.kind in ("note", "notes_read", "notes_open"):
+        import os
+
+        from core import notes
+
+        if intento.kind == "note":
+            nota = notes.add_note(intento.text)
+            frase = f"Anotado: {nota.texto}."
+        elif intento.kind == "notes_open":
+            ruta = notes.notes_path()
+            if not ruta.exists():
+                notes.add_note("Aquí se guardan tus notas")
+            os.startfile(str(ruta))  # type: ignore[attr-defined]
+            frase = "Abriendo tus notas."
+        else:
+            ultimas = notes.search_notes(ultimas=NOTES_TO_READ)
+            frase = ("No tienes notas." if not ultimas else
+                     f"Tus últimas {len(ultimas)} notas: " + ". ".join(n.texto for n in ultimas) + ".")
+        log(f"🗒️  {frase}")
+        voz.say(frase, interruptible=intento.kind == "notes_read")
+        return
     if intento.kind in ("time", "date", "timer", "timer_cancel", "timer_list"):
         from core import timers
 
@@ -312,6 +394,16 @@ def handle_intent(
             voz.say(str(exc), interruptible=False)
             return
         log(f"🪟 {intento.text}: {titulo}")
+        return
+    if intento.kind == "open_in":
+        try:
+            nombre, ruta = desktop.open_in_app(intento.text, intento.app)
+        except LookupError as exc:
+            log(f"❌ {exc}")
+            voz.say(str(exc), interruptible=False)
+            return
+        log(f"🚀 {ruta} en {nombre}")
+        voz.say(f"Abriendo {ruta.name} en {nombre}.", interruptible=False)
         return
     if intento.kind == "open_folder":
         try:

@@ -32,6 +32,7 @@ DEFAULT_PORT: int = 8765
 CONFIRM_TIMEOUT_SECONDS: float = 180.0
 ALLOWED_HOSTS = ("127.0.0.1", "localhost")
 GUARD_HEADER = "X-JotaPe"
+MAX_AUDIO_BYTES: int = 10 * 1024 * 1024  # ~10 min de audio comprimido
 
 
 class WebSession:
@@ -46,6 +47,34 @@ class WebSession:
         self._stream: Optional["queue.Queue[Optional[Dict[str, Any]]]"] = None
         self._pending: Dict[str, Dict[str, Any]] = {}
         self._busy = threading.Lock()
+        self._stt = None  # Whisper y Piper se cargan al primer uso del micrófono / la voz
+        self._tts = None
+        self._voice_lock = threading.Lock()
+
+    # ------------------------------------------------------------------ voz
+    def transcribe(self, audio_bytes: bytes) -> str:
+        """Audio grabado en el navegador (webm/ogg/wav) -> texto, con Whisper en este equipo."""
+        from core.voice import SpeechToText
+
+        with self._voice_lock:
+            if self._stt is None:
+                self._stt = SpeechToText()
+        return self._stt.transcribe(decode_audio_bytes(audio_bytes))
+
+    def speak(self, texto: str) -> None:
+        """Lee la respuesta por los altavoces de este equipo (en segundo plano)."""
+        from core.voice import TextToSpeech
+
+        with self._voice_lock:
+            if self._tts is None:
+                self._tts = TextToSpeech()
+            tts = self._tts
+        tts.stop()
+        threading.Thread(target=tts.speak, args=(texto,), daemon=True).start()
+
+    def stop_speaking(self) -> None:
+        if self._tts is not None:
+            self._tts.stop()
 
     # ------------------------------------------------------------- permisos
     def _ask_user(self, herramienta: str, accion: str) -> "asyncio.Future[bool]":
@@ -119,6 +148,32 @@ class WebSession:
         }
 
 
+def decode_audio_bytes(audio_bytes: bytes):
+    """
+    Audio del navegador (webm/opus, ogg, wav…) -> float32 mono a 16 kHz para Whisper.
+    Se usa PyAV directamente: faster_whisper.decode_audio falla con PyAV 19
+    («open() got an unexpected keyword argument 'metadata_errors'»).
+    """
+    import io
+
+    import av
+    import numpy as np
+
+    from core.voice import SAMPLE_RATE
+
+    trozos = []
+    with av.open(io.BytesIO(audio_bytes)) as contenedor:
+        remuestreo = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+        for marco in contenedor.decode(audio=0):
+            for salida in remuestreo.resample(marco):
+                trozos.append(salida.to_ndarray().reshape(-1))
+        for salida in remuestreo.resample(None):  # lo que quede en el búfer
+            trozos.append(salida.to_ndarray().reshape(-1))
+    if not trozos:
+        return np.zeros(0, dtype=np.float32)
+    return np.concatenate(trozos).astype(np.float32) / 32768.0
+
+
 def _sse(datos: Dict[str, Any]) -> str:
     return f"data: {json.dumps(datos, ensure_ascii=False, default=str)}\n\n"
 
@@ -171,6 +226,30 @@ def create_app(session: Optional[WebSession] = None) -> Flask:
         if not texto:
             abort(400)
         return Response(web.chat(texto), mimetype="text/event-stream", headers={"X-Accel-Buffering": "no"})
+
+    @app.post("/api/voz")
+    def voz():
+        datos = request.get_data(cache=False)
+        if not datos or len(datos) > MAX_AUDIO_BYTES:
+            return jsonify({"ok": False, "error": "Audio vacío o demasiado largo."}), 400
+        try:
+            texto = web.transcribe(datos)
+        except Exception as exc:
+            logger.exception("No se pudo transcribir el audio de la web")
+            return jsonify({"ok": False, "error": f"No pude entender el audio: {exc}"}), 500
+        return jsonify({"ok": True, "texto": texto})
+
+    @app.post("/api/hablar")
+    def hablar():
+        texto = str((request.get_json(silent=True) or {}).get("texto", "")).strip()
+        if texto:
+            web.speak(texto)
+        return jsonify({"ok": True})
+
+    @app.post("/api/callar")
+    def callar():
+        web.stop_speaking()
+        return jsonify({"ok": True})
 
     @app.post("/api/confirmar")
     def confirmar():
@@ -234,7 +313,10 @@ def create_app(session: Optional[WebSession] = None) -> Flask:
 
 
 def run_web(port: int = DEFAULT_PORT, open_browser: bool = True) -> None:
+    from core.reminders import start_scheduler
+
     app = create_app()
+    start_scheduler()
     url = f"http://{HOST}:{port}/"
     if open_browser:
         import webbrowser

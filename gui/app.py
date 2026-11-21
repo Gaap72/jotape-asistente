@@ -18,6 +18,9 @@ class AgentApp:
         self.root.minsize(800, 600)
 
         self.agent = Agent(ask_user=self._ask_user)
+        from core.reminders import start_scheduler
+
+        start_scheduler()
         self.root.title(f"AI Agent - {self.agent.model}")
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self.loop_thread: Optional[threading.Thread] = None

@@ -31,6 +31,18 @@ def abrir_aplicacion(nombre: str) -> str:
 
 
 @tool
+def abrir_en_aplicacion(carpeta: str, aplicacion: str) -> str:
+    """Abre una carpeta o proyecto con una aplicación concreta, p. ej. el proyecto 'prpyecto IA' en 'Antigravity'.
+
+    Args:
+        carpeta: Nombre aproximado de la carpeta (o una ruta).
+        aplicacion: Aplicación con la que abrirla, p. ej. 'Antigravity', 'Visual Studio Code', 'Qoder'.
+    """
+    nombre, ruta = desktop.open_in_app(carpeta, aplicacion)
+    return f"Abierto {ruta} en {nombre}."
+
+
+@tool
 def listar_aplicaciones(filtro: str = "") -> List[str]:
     """Lista las aplicaciones que se pueden abrir, o las que se parecen al filtro.
 

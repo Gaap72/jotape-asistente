@@ -254,6 +254,9 @@ def ejecutar_consola_interactiva(iniciar_escuchando: bool = False) -> None:
     from core.agent import Agent
 
     agente = Agent(ask_user=_preguntar_consola)
+    from core.reminders import start_scheduler
+
+    start_scheduler()  # recordatorios: avisa aunque estés en la consola
     _imprimir_estado(agente)
     # Un único event loop para toda la sesión (el cliente async queda ligado a él).
     loop = asyncio.new_event_loop()

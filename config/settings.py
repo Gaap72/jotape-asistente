@@ -30,6 +30,8 @@ DEFAULT_MODEL: str = "qwen3:4b-instruct"  # medido con evaluar.py: 8/9 frente a 
 DEFAULT_BASE_URL: str = "http://localhost:11434/v1"
 DEFAULT_OPENAI_BASE_URL: str = "https://api.openai.com/v1"
 DEFAULT_MEMORY_FILE: str = str(Path(__file__).resolve().parent.parent / "data" / "memoria.json")
+DEFAULT_NOTES_FILE: str = str(Path(__file__).resolve().parent.parent / "data" / "notas.md")
+DEFAULT_REMINDERS_FILE: str = str(Path(__file__).resolve().parent.parent / "data" / "recordatorios.json")
 DEFAULT_HISTORY_DIR: str = str(Path(__file__).resolve().parent.parent / "data" / "chats")
 
 
@@ -61,8 +63,11 @@ class Settings:
     confirm_actions: bool = True
     keep_alive: str = "30m"
     ollama_auto_ctx: bool = True
+    ollama_autostart: bool = True
     memory_file: str = DEFAULT_MEMORY_FILE
     history_dir: str = DEFAULT_HISTORY_DIR
+    notes_file: str = DEFAULT_NOTES_FILE
+    reminders_file: str = DEFAULT_REMINDERS_FILE
     history_enabled: bool = True
     voice_wake_word: str = "JotaPe"
     voice_wake_aliases: list[str] = field(default_factory=lambda: ["JP", "jota pe", "yota pe"])
@@ -97,8 +102,11 @@ class Settings:
             confirm_actions=_parse_bool(os.getenv("CONFIRM_ACTIONS", "true")),
             keep_alive=os.getenv("KEEP_ALIVE", "30m"),
             ollama_auto_ctx=_parse_bool(os.getenv("OLLAMA_AUTO_CTX", "true")),
+            ollama_autostart=_parse_bool(os.getenv("OLLAMA_AUTOSTART", "true")),
             memory_file=os.getenv("MEMORY_FILE", DEFAULT_MEMORY_FILE),
             history_dir=os.getenv("HISTORY_DIR", DEFAULT_HISTORY_DIR),
+            notes_file=os.getenv("NOTES_FILE", DEFAULT_NOTES_FILE),
+            reminders_file=os.getenv("REMINDERS_FILE", DEFAULT_REMINDERS_FILE),
             history_enabled=_parse_bool(os.getenv("HISTORY_ENABLED", "true")),
             voice_wake_word=os.getenv("VOICE_WAKE_WORD", "JotaPe"),
             voice_wake_aliases=[a.strip() for a in os.getenv("VOICE_WAKE_ALIASES", "JP;jota pe;yota pe").split(";") if a.strip()],

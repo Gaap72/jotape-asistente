@@ -14,6 +14,7 @@ import difflib
 import logging
 import os
 import re
+import shutil
 import time
 import unicodedata
 from pathlib import Path
@@ -175,6 +176,66 @@ def open_folder(consulta: str) -> Path:
     logger.info("Abriendo carpeta %s para '%s'", ruta, consulta)
     os.startfile(str(ruta))  # type: ignore[attr-defined]
     return ruta
+
+
+# ------------------------------------------------------- abrir carpeta en una app
+_targets: Dict[str, Tuple[str, str]] = {}
+# Editores que instalan un comando propio (útil si su acceso directo no tiene programa).
+EDITOR_COMMANDS: Dict[str, str] = {"visual studio code": "code", "vs code": "code", "cursor": "cursor",
+                                   "windsurf": "windsurf", "antigravity": "antigravity"}
+
+
+def shortcut_target(ruta: Path) -> Optional[Tuple[str, str]]:
+    """(programa, argumentos) de un acceso directo .lnk; None si no tiene (accesos «anunciados» de Windows)."""
+    import subprocess
+
+    clave = str(ruta)
+    if clave not in _targets:
+        if ruta.suffix.lower() != ".lnk":
+            return None
+        # Con -Command, PowerShell no pasa argumentos extra a $args: la ruta va dentro, con '' escapadas.
+        literal = clave.replace("'", "''")
+        comando = (f"$l=(New-Object -ComObject WScript.Shell).CreateShortcut('{literal}'); "
+                   "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $l.TargetPath; $l.Arguments")
+        salida = subprocess.run(["powershell", "-NoProfile", "-Command", comando], capture_output=True,
+                                timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        lineas = salida.stdout.decode("utf-8", errors="replace").splitlines() + ["", ""]
+        _targets[clave] = (lineas[0].strip(), lineas[1].strip())
+    programa, argumentos = _targets[clave]
+    return (programa, argumentos) if programa.lower().endswith(".exe") else None
+
+
+def open_in_app(objetivo: str, aplicacion: str) -> Tuple[str, Path]:
+    """
+    Abre una carpeta (o archivo) con una aplicación concreta: «abre prpyecto IA en Antigravity».
+    Devuelve (nombre de la app, ruta abierta).
+    """
+    import subprocess
+
+    ruta = Path(objetivo).expanduser()
+    if not ruta.exists():
+        ruta = find_folder(objetivo)
+    if ruta is None:
+        raise LookupError(f"No encontré ninguna carpeta parecida a '{objetivo}'.")
+    coincidencias = find_apps(aplicacion)
+    if not coincidencias:
+        raise LookupError(f"No encontré ninguna aplicación parecida a '{aplicacion}'.")
+    for nombre, _ in coincidencias:
+        if nombre in BUILTIN_APPS and BUILTIN_APPS[nombre].endswith(".exe"):
+            programa, argumentos = BUILTIN_APPS[nombre], ""
+        else:
+            destino = shortcut_target(app_index()[nombre])
+            cli = shutil.which(EDITOR_COMMANDS.get(_norm(nombre), ""))
+            if destino is None and cli:
+                destino = (cli, "")  # editores con comando propio: «code» para VS Code
+            if destino is None:
+                continue  # acceso sin programa (p. ej. «Antigravity IDE»): se prueba la siguiente coincidencia
+            programa, argumentos = destino
+        comando = [programa, *argumentos.split(), str(ruta)] if argumentos else [programa, str(ruta)]
+        subprocess.Popen(comando, close_fds=True)
+        logger.info("Abriendo %s con %s (%s)", ruta, nombre, programa)
+        return nombre, ruta
+    raise LookupError(f"'{coincidencias[0][0]}' no permite abrir una carpeta directamente.")
 
 
 # ------------------------------------------------------------------- ventanas

@@ -22,6 +22,19 @@ from core.logging_setup import setup_logging  # noqa: E402
 
 setup_logging()
 
-from core.background import run_background  # noqa: E402
+from core.background import run_background, supervise  # noqa: E402
 
-sys.exit(run_background())
+if "--hijo" in sys.argv:
+    # El asistente de verdad. Lo lanza el vigilante de abajo.
+    sys.exit(run_background())
+
+
+def lanzar_hijo() -> int:
+    import subprocess
+
+    return subprocess.call([sys.executable, os.path.abspath(__file__), "--hijo"],
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+# Vigilante: si el asistente se cae, lo vuelve a arrancar (ver core.background.supervise).
+sys.exit(supervise(lanzar_hijo))

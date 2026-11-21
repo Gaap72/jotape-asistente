@@ -33,6 +33,68 @@ def native_root(base_url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+START_TIMEOUT: float = 45.0
+
+
+def is_running(base_url: str) -> bool:
+    # «localhost» en Windows prueba antes IPv6 y, si nadie escucha, tarda ~2 s por intento
+    # rechazado (medido: 5,8 s solo para saber que estaba cerrado). 127.0.0.1 responde al instante.
+    raiz = native_root(base_url).replace("://localhost", "://127.0.0.1")
+    try:
+        return requests.get(f"{raiz}/api/tags", timeout=2).ok
+    except Exception:
+        return False
+
+
+def _ollama_commands() -> list:
+    """Cómo arrancar Ollama: su app de bandeja (arranca el servidor) o `ollama serve`."""
+    import os
+    import shutil
+    from pathlib import Path
+
+    comandos = []
+    app = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama app.exe"
+    if app.exists():
+        comandos.append([str(app)])
+    ejecutable = shutil.which("ollama")
+    if ejecutable:
+        comandos.append([ejecutable, "serve"])
+    return comandos
+
+
+def ensure_running(base_url: str, timeout: float = START_TIMEOUT) -> bool:
+    """
+    Si Ollama (local) no responde, lo abre en segundo plano y espera a que esté listo.
+    Así JotaPe funciona aunque hayas cerrado Ollama o aún no haya arrancado con Windows.
+    """
+    import subprocess
+    import time
+
+    if not is_ollama(base_url) or is_running(base_url):
+        return True
+    if (urlparse(base_url).hostname or "") not in LOCAL_HOSTS:
+        return False
+    for comando in _ollama_commands():
+        try:
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0) \
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            subprocess.Popen(comando, creationflags=flags, close_fds=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        except OSError as exc:
+            logger.warning("No se pudo arrancar Ollama con %s: %s", comando, exc)
+            continue
+        logger.info("Ollama estaba cerrado: arrancándolo (%s)…", comando[0])
+        limite = time.monotonic() + timeout
+        while time.monotonic() < limite:
+            if is_running(base_url):
+                logger.info("Ollama listo.")
+                return True
+            time.sleep(0.5)
+    logger.warning("Ollama no responde y no se pudo arrancar.")
+    return False
+
+
 def _derived_name(model: str, num_ctx: int) -> str:
     base = model.removesuffix(":latest").replace(":", "-")
     return f"{base}-ctx{num_ctx // 1024}k"

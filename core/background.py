@@ -24,6 +24,13 @@ logger = logging.getLogger(__name__)
 
 PROJECT_DIR: Path = Path(__file__).resolve().parent.parent
 LOCK_FILE: Path = PROJECT_DIR / "data" / "jotape.lock"
+# Códigos de salida que entiende el vigilante (supervise): con estos NO se reinicia.
+EXIT_USER_QUIT: int = 0
+EXIT_ALREADY_RUNNING: int = 3
+NO_RESTART_CODES = (EXIT_USER_QUIT, EXIT_ALREADY_RUNNING)
+MAX_RESTARTS: int = 5
+RESTART_WINDOW_SECONDS: float = 600.0
+RESTART_BASE_DELAY: float = 5.0
 WAKE_BEEP = (880, 120)  # Hz, ms
 PAUSE_BEEP = (440, 150)
 
@@ -204,7 +211,7 @@ class BackgroundAssistant:
         instancia = SingleInstance()
         if not instancia.acquire():
             logger.warning("JotaPe ya está funcionando en segundo plano.")
-            return 1
+            return EXIT_ALREADY_RUNNING
         try:
             self._start_tray()
             self.loop = asyncio.new_event_loop()
@@ -233,6 +240,9 @@ class BackgroundAssistant:
                 self.voz.say(mensaje, interruptible=False)
 
             timers.set_notifier(avisar_temporizador)
+            from core.reminders import start_scheduler
+
+            start_scheduler()
             self.notify(f"{nombre} listo", f"Di «{nombre}» o «JP». Ctrl+Shift+Espacio sobre un texto seleccionado.")
             sesion = VoiceSession(
                 self.voz,
@@ -271,3 +281,25 @@ def run_background() -> int:
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
     return BackgroundAssistant().run()
+
+
+def supervise(run_child, sleep=time.sleep, clock=time.monotonic) -> int:
+    """
+    Vigilante: ejecuta el asistente (run_child() -> código de salida) y lo reinicia si se cae.
+    No reinicia si el usuario lo cerró (0) o ya había otro funcionando (3). Si se cae más de
+    MAX_RESTARTS veces en RESTART_WINDOW_SECONDS, se rinde para no quedarse en bucle.
+    """
+    caidas: list = []
+    while True:
+        codigo = run_child()
+        if codigo in NO_RESTART_CODES:
+            return codigo
+        ahora = clock()
+        caidas = [t for t in caidas if ahora - t < RESTART_WINDOW_SECONDS] + [ahora]
+        if len(caidas) > MAX_RESTARTS:
+            logger.error("JotaPe se cayó %d veces en %.0f min: no se reinicia más. Mira el registro.",
+                         len(caidas), RESTART_WINDOW_SECONDS / 60)
+            return codigo
+        espera = RESTART_BASE_DELAY * len(caidas)
+        logger.warning("JotaPe se detuvo (código %s); reinicio %d en %.0f s.", codigo, len(caidas), espera)
+        sleep(espera)
