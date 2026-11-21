@@ -45,8 +45,9 @@ NOTES_TO_READ: int = 5
 _N = r"(?: (?:numero )?(?P<n>\d+|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez))?"
 TASKS_RE = re.compile(r"^(?:como (?:van|va) (?:las |la |mis )?tareas?|que tareas (?:hay|tengo|estan corriendo)"
                       r"|estado de (?:las |la )?tareas?|(?:mis|las) tareas)" + _N + "$")
-TASK_STOP_RE = re.compile(r"^(?:deten|detener|para|cancela|termina|mata) (?:la )?tarea" + _N + "$")
-WATCHES_RE = re.compile(r"^(?:que (?:estas vigilando|vigilas|vigilancias (?:hay|tengo))|(?:mis|las) vigilancias)$")
+TASK_STOP_RE = re.compile(r"^(?:deten|detener|para|cancela|termina|mata) (?:la )?tarea" + _N + "$"
+                          r"|^(?:detenla|paral[ao]|cancelal[ao]|terminal[ao]) tareas?" + _N.replace("<n>", "<n2>") + "$")
+WATCHES_RE = re.compile(r"^(?:que (?:estas vigilando|vigilas|vigilancias(?: hay| tengo)?)|(?:mis|las) vigilancias)$")
 WATCH_REMOVE_RE = re.compile(r"^(?:por favor )?(?:quita|borra|elimina|cancela|deten|desactiva) (?:la vigilancia" + _N +
                              r"|(?P<todas>todas) (?:las |mis )?vigilancias)$")
 COMMAND_LIKE_RE = re.compile(r"^(?:el |un )?(?:comando|git|npm|npx|node|dotnet|python|py|pip|pytest|yarn|pnpm|docker"
@@ -56,7 +57,7 @@ _NUMEROS = {"una": 1, "uno": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "s
 
 
 def _numero(m: "re.Match[str]") -> str:
-    n = m.group("n") or ""
+    n = m.group("n") or (m.groupdict().get("n2") or "")
     return str(_NUMEROS.get(n, n))
 # Frase completa: «¿qué hora es en Japón?» no es la hora local y va al agente.
 _SUFIJO = r"(?: ahora| ahorita| por favor| jotape| jp)*$"

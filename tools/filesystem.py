@@ -16,6 +16,13 @@ from tools.registry import tool
 
 GREP_MAX_RESULTS: int = 500
 SKIP_DIRS = frozenset({".git", "node_modules", "venv", ".venv", "__pycache__"})
+# Al buscar (glob/grep) tampoco se entra en carpetas de compilados y dependencias: recorrerlas
+# costaba 12 s en ~/Programacion y nunca tienen lo que se busca.
+SEARCH_SKIP_DIRS = SKIP_DIRS | frozenset({
+    "env", "site-packages", "dist", "build", "obj", "bin", ".next", ".nuxt", ".gradle", ".idea", ".vs",
+    "target", "Library", "Temp", "Logs", ".mypy_cache", ".pytest_cache", ".tox", "coverage", "packages",
+})
+GREP_MAX_FILE_BYTES: int = 2 * 1024 * 1024  # archivos más grandes (modelos, bases de datos) no se leen
 
 
 def counted(items: List[str], nombre: str) -> Dict[str, Any]:
@@ -24,21 +31,32 @@ def counted(items: List[str], nombre: str) -> Dict[str, Any]:
 
 
 def locate(path: str) -> str:
-    """Para leer: si la ruta no existe, prueba su primera parte como nombre aproximado de carpeta.
+    """Para leer: si la ruta no existe, busca sus carpetas por nombre aproximado.
 
-    «prpyecto IA/README.md» o «Programacion» -> la ruta completa (core.desktop.find_folder).
+    «prpyecto IA/README.md», «Programacion» o una ruta completa mal adivinada por el modelo
+    («C:/Users/x/Programacion/prpyecto IA/README.md», sin la carpeta Proyectos_IA) -> la ruta real
+    (core.desktop.find_folder, dentro de las carpetas permitidas).
     """
     ruta = resolve(path)
     original = Path(str(path).strip())
-    if ruta.exists() or original.is_absolute() or not str(path).strip() or str(path).strip() in (".", ".."):
+    if ruta.exists() or not str(path).strip() or str(path).strip() in (".", ".."):
         return str(ruta)
     from core.desktop import find_folder
 
     partes = original.parts
-    for i in range(len(partes), 0, -1):
-        base = find_folder(str(Path(*partes[:i])))
-        if base is not None and (base.joinpath(*partes[i:])).exists():
-            return str(base.joinpath(*partes[i:]))
+    if not original.is_absolute():
+        for i in range(len(partes), 0, -1):
+            base = find_folder(str(Path(*partes[:i])))
+            if base is not None and (base.joinpath(*partes[i:])).exists():
+                return str(base.joinpath(*partes[i:]))
+    # Cada carpeta de la ruta, de la más cercana al archivo hacia atrás, como nombre aproximado.
+    for j in range(len(partes) - 1, -1, -1):
+        nombre = partes[j]
+        if nombre == original.anchor or (j == len(partes) - 1 and Path(nombre).suffix):
+            continue
+        base = find_folder(nombre)
+        if base is not None and (base.joinpath(*partes[j + 1:])).exists():
+            return str(base.joinpath(*partes[j + 1:]))
     return str(ruta)
 
 
@@ -126,19 +144,38 @@ def list_files(path: str = ".", recursive: bool = False) -> Dict[str, Any]:
     return counted(sorted(files), "archivos")
 
 
+def walk_files(root: Path):
+    """Archivos bajo `root` sin entrar en SEARCH_SKIP_DIRS ni en carpetas ocultas."""
+    for carpeta, dirs, archivos in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SEARCH_SKIP_DIRS and not d.startswith(".")]
+        for nombre in archivos:
+            yield Path(carpeta) / nombre
+
+
+def _parece_binario(ruta: Path) -> bool:
+    try:
+        with open(ruta, "rb") as f:
+            return b"\0" in f.read(2048)
+    except OSError:
+        return True
+
+
 @tool
 def glob_files(pattern: str, root: str = ".") -> Dict[str, Any]:
     """Busca archivos por patrón de nombre (p. ej. '*.py') dentro de una carpeta y sus subcarpetas.
 
     Args:
-        pattern: Patrón glob, por ejemplo '*.py' o 'test_*.txt'.
-        root: Carpeta donde buscar.
+        pattern: Patrón glob, por ejemplo '*.py', 'test_*.txt' o 'src/*.cs'.
+        root: Carpeta donde buscar: ruta o nombre aproximado.
     """
     full_root = resolve(locate(root))
+    patron = pattern.replace("\\", "/").replace("**/", "")
+    con_ruta = "/" in patron
     matches = []
-    for path in full_root.rglob(pattern):
-        if path.is_file() and not SKIP_DIRS.intersection(path.parts):
-            matches.append(str(path.relative_to(full_root)))
+    for ruta in walk_files(full_root):
+        rel = ruta.relative_to(full_root).as_posix()
+        if fnmatch.fnmatch(rel if con_ruta else ruta.name, patron) or (con_ruta and fnmatch.fnmatch(rel, "*/" + patron)):
+            matches.append(str(ruta.relative_to(full_root)))
     return counted(sorted(matches), "archivos")
 
 
@@ -148,30 +185,33 @@ def grep_files(pattern: str, path: str = ".", include: Optional[str] = None) -> 
 
     Args:
         pattern: Texto o expresión regular a buscar.
-        path: Carpeta donde buscar.
+        path: Carpeta donde buscar: ruta o nombre aproximado.
         include: Filtro de nombre de archivo, por ejemplo '*.py'.
     """
     full_path = resolve(locate(path))
     results: List[str] = []
-    regex = re.compile(pattern)
+    try:
+        regex = re.compile(pattern)
+    except re.error:
+        regex = re.compile(re.escape(pattern))  # el modelo a veces manda texto con '(' o '?' sin escapar
 
-    for file_path in full_path.rglob("*"):
-        if not file_path.is_file() or SKIP_DIRS.intersection(file_path.parts):
+    for file_path in walk_files(full_path):
+        if include and not fnmatch.fnmatch(file_path.name, include):
             continue
         if is_sensitive(file_path):
             continue
-        if include and not fnmatch.fnmatch(file_path.name, include):
-            continue
         try:
+            if file_path.stat().st_size > GREP_MAX_FILE_BYTES or _parece_binario(file_path):
+                continue
             with open(file_path, "r", encoding="utf-8", errors="replace") as f:
                 for i, line in enumerate(f, 1):
                     if regex.search(line):
                         rel = file_path.relative_to(full_path)
-                        results.append(f"{rel}:{i}: {line.rstrip()}")
+                        results.append(f"{rel}:{i}: {line.rstrip()[:300]}")
                         if len(results) >= GREP_MAX_RESULTS:
                             return {**counted(results, "coincidencias"),
                                     "aviso": f"Se alcanzó el máximo de {GREP_MAX_RESULTS}; puede haber más."}
-        except Exception:
+        except OSError:
             continue
     return counted(results, "coincidencias")
 

@@ -57,7 +57,9 @@ def _wake_patterns() -> List[re.Pattern[str]]:
         if letras:
             # «jotape» acepta «jota pe», «jotape»; «jp» acepta «j p», «jp».
             # Whisper a veces pega el «oye» al nombre («OJP», «oyejp»): se admite delante.
-            patrones.append(re.compile(r"\b(?:o(?:ye)?\s*)?" + r"\s*".join(map(re.escape, letras)) + r"\b"))
+            # Un alias de dos letras (JP) admite «JPE»: Whisper lo escribe así a menudo (medido).
+            final = "e?" if len(letras) == 2 else ""
+            patrones.append(re.compile(r"\b(?:o(?:ye)?\s*)?" + r"\s*".join(map(re.escape, letras)) + final + r"\b"))
     return patrones
 
 
@@ -533,6 +535,12 @@ class VoiceAssistant:
         # Solo si el modelo grande dejó un trozo inicial de más; si no, el texto es ya la orden.
         if len(palabras) > len(orden_rapida.split()) and prefijo > 0:
             palabras = palabras[min(prefijo, len(palabras) - len(orden_rapida.split())):]
+        # «JPE, abre…» con una palabra menos («HolaMundo»): el recorte de arriba no salta. Si la orden
+        # rápida empieza por la 2.ª palabra del texto completo, la 1.ª era el nombre mal escrito.
+        primera_rapida = normalize(orden_rapida).split()[:1]
+        if prefijo > 0 and len(palabras) > 1 and primera_rapida and normalize(palabras[0]).split()[:1] != primera_rapida \
+                and normalize(palabras[1]).split()[:1] == primera_rapida:
+            palabras = palabras[1:]
         return " ".join(palabras).lstrip(",.;:¡!¿? ").strip()
 
     def confirm(self, accion: str, stop: Optional[threading.Event] = None) -> bool:

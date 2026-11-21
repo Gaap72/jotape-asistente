@@ -111,7 +111,8 @@ OPTIONAL_TOOL_GROUPS: Dict[str, re.Pattern[str]] = {
     ),
     "tools.desktop": re.compile(
         r"\babr[eai]|abrir|inicia|lanza|ejecuta|aplicaci|programa|escrib|teclea|dicta|pega|ventana|pantalla"
-        r"|minimiz|maximiz|cierra|atajo|tecla|volumen|canci[oó]n|captura|\bves\b|\bmira\b",
+        r"|minimiz|maximiz|cierra|atajo|tecla|volumen|canci[oó]n|captura|\bves\b|\bmira\b"
+        r"|instalad|visual studio|vs ?code|\bcode\b|antigravity|navegador|chrome|editor",
         re.IGNORECASE,
     ),
 }

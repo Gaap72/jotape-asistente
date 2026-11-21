@@ -24,6 +24,9 @@ logger = logging.getLogger(__name__)
 PROJECT_DIR: Path = Path(__file__).resolve().parent.parent
 USER_VOCABULARY_FILE: Path = PROJECT_DIR / "data" / "vocabulario.txt"
 
+# Palabras de las órdenes directas que Whisper confundía (medido con voz sintética: «que dijilas»
+# por «qué vigilas», «que lora es» por «qué hora es»).
+COMMAND_WORDS = ("qué hora es", "vigilas", "vigilancias", "tareas", "temporizador", "recordatorios", "detén")
 TECH_TERMS = (
     "Python", "GitHub", "Git", "commit", "push", "pull", "branch", "tools", "config", "core", "tests",
     "pytest", "README", "JSON", "Markdown", "Visual Studio Code", "VS Code", "Antigravity", "Next.js",
@@ -117,7 +120,7 @@ def build_vocabulary() -> List[str]:
     # Variantes escritas «de una pieza» (JP); las de varias palabras (jota pe) no aportan al contexto.
     nombre = [settings.voice_wake_word, *[a for a in settings.voice_wake_aliases if " " not in a.strip()]]
     # Orden = prioridad en el contexto de Whisper (lo último puede quedar fuera por longitud).
-    return _unicos([nombre, user_words(), TECH_TERMS, folder_names(), app_names()])
+    return _unicos([nombre, user_words(), COMMAND_WORDS, TECH_TERMS, folder_names(), app_names()])
 
 
 def build_prompt(vocabulario: List[str]) -> str:

@@ -63,6 +63,13 @@ def _validar_ruta_y_extension(filepath: str) -> Tuple[bool, str, Path]:
 
     try:
         ruta_resuelta = Path(filepath.strip()).expanduser().resolve()
+        if not ruta_resuelta.exists():
+            try:  # nombre aproximado o ruta mal adivinada: la busca entre las carpetas del usuario
+                from tools.filesystem import locate
+
+                ruta_resuelta = Path(locate(filepath.strip()))
+            except ImportError:
+                pass
     except (OSError, RuntimeError, ValueError) as exc:
         return False, f"Ruta de archivo inválida: {exc}", Path()
 

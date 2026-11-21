@@ -113,7 +113,8 @@ def test_vocabulario_pone_nombre_y_tus_palabras_primero(monkeypatch, tmp_path):
     monkeypatch.setattr(vocabulary, "folder_names", lambda: ["Escuela", "Proyectos IA"])
     monkeypatch.setattr(vocabulary, "app_names", lambda: ["Antigravity", "Python"])
     v = vocabulary.build_vocabulary()
-    assert v[:4] == ["JotaPe", "JP", "Ecclesia", "Python"]  # «jota pe» (con espacio) no entra; sin duplicados
+    assert v[:3] == ["JotaPe", "JP", "Ecclesia"]  # «jota pe» (con espacio) no entra; sin duplicados
+    assert v[3:3 + len(vocabulary.COMMAND_WORDS)] == list(vocabulary.COMMAND_WORDS)  # luego, las de las órdenes
     assert "Escuela" in v and v.count("Python") == 1
 
 

@@ -375,3 +375,45 @@ def test_quitar_todas_por_voz(sandbox):
     watchers.add_folder_watch(str(sandbox))
     assert tasks_and_watches(VoiceIntent("watch_remove", text="todas")) == "Quité la vigilancia."
     assert tasks_and_watches(VoiceIntent("watch_remove", text="todas")) == "No había vigilancias."
+
+
+# ------------------------------------------------- lo que salió en las pruebas de rendimiento
+@pytest.mark.parametrize("frase, tipo, texto", [("Detenla tareas 2.", "task_stop", "2"), ("que vigilancias", "watches", "")])
+def test_variantes_que_oye_whisper(frase, tipo, texto):
+    intento = parse_intent(frase)
+    assert (intento.kind, intento.text) == (tipo, texto)
+
+
+def test_jpe_cuenta_como_el_nombre():
+    from core.voice import find_wake_word
+
+    assert find_wake_word("JPE, abre Chrome") == (True, "abre Chrome")
+    assert find_wake_word("la imagen jpeg") == (False, "")
+
+
+def test_orden_sin_el_nombre_mal_escrito():
+    from core.voice import VoiceAssistant
+
+    class STT:
+        def __init__(self, texto):
+            self.texto = texto
+
+        def transcribe(self, audio):
+            return self.texto
+
+    # La etapa grande escribe «Jotap,» (no se reconoce) y junta «HolaMundo»: una palabra menos.
+    stub = type("S", (), {"wake_stt": STT(""), "stt": STT("Jotap, abre Visual Studio Code y escribe HolaMundo.")})()
+    orden = VoiceAssistant._command_text(stub, None, "JotaPe, abre Visual Studio Code y escribe hola mundo")
+    assert orden == "abre Visual Studio Code y escribe HolaMundo."
+
+
+def test_file_reader_corrige_rutas_mal_adivinadas(sandbox, monkeypatch):
+    from core import desktop
+    from tools.filesystem import locate
+
+    proyecto = sandbox / "Proyectos_IA" / "mi app"
+    proyecto.mkdir(parents=True)
+    (proyecto / "README.md").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(desktop, "find_folder", lambda q: proyecto if q == "mi app" else None)
+    adivinada = str(sandbox / "mi app" / "README.md")  # el modelo se saltó Proyectos_IA
+    assert locate(adivinada) == str(proyecto / "README.md")
