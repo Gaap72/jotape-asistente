@@ -204,4 +204,8 @@ def stop_job(ident: int = 0) -> Job:
             job.proceso.wait(timeout=10)
         except subprocess.TimeoutExpired:
             pass
+        # El hilo que espera puede tardar en anotar el final: se anota ya, para que quien
+        # pregunte justo después vea «detenida» y no «en curso».
+        if job.codigo is None and job.proceso.returncode is not None:
+            job.fin, job.codigo = time.monotonic(), job.proceso.returncode
     return job
