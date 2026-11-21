@@ -30,6 +30,7 @@ from .desktop import (
     ventana,
 )
 from .routines import ejecutar_rutina, listar_rutinas
+from .timers import cancelar_temporizadores, poner_temporizador, ver_temporizadores
 from .history import buscar_historial
 from .memory import (
     recordar,

@@ -121,7 +121,7 @@ def test_grep_ignora_secretos(sandbox):
     (sandbox / ".env").write_text("SECRETO=1")
     (sandbox / "nota.txt").write_text("SECRETO en texto normal")
     res = ejecutar(ejecutor(), "grep_files", {"pattern": "SECRETO", "path": str(sandbox)})
-    assert res["result"] == ["nota.txt:1: SECRETO en texto normal"]
+    assert res["result"] == {"total": 1, "coincidencias": ["nota.txt:1: SECRETO en texto normal"]}
 
 
 def test_post_pide_permiso_y_get_no(monkeypatch):

@@ -45,10 +45,22 @@ def descargar_whisper() -> None:
         download_model(modelo, output_dir=str(destino))
 
 
+def descargar_tiktoken() -> None:
+    """Diccionario para contar tokens: se guarda en models/tiktoken para funcionar sin internet."""
+    import os
+
+    os.environ["TIKTOKEN_CACHE_DIR"] = str(MODELS_DIR / "tiktoken")
+    import tiktoken
+
+    tiktoken.get_encoding("cl100k_base")
+    print("✓ models/tiktoken listo")
+
+
 if __name__ == "__main__":
     try:
         descargar_piper()
         descargar_whisper()
+        descargar_tiktoken()
     except Exception as exc:
         sys.exit(f"Error descargando modelos: {exc}")
     print("Listo: modelos de voz en models/.")

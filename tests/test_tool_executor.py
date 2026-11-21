@@ -57,7 +57,7 @@ def test_list_files_con_booleano_en_texto(sandbox):
     (sandbox / "sub" / "b.txt").write_text("x")
     (sandbox / "a.txt").write_text("x")
     res = ejecutar(ToolExecutor(), "list_files", {"path": str(sandbox), "recursive": "False"})
-    assert res["result"] == ["a.txt"]
+    assert res["result"] == {"total": 1, "archivos": ["a.txt"]}
 
 
 def test_excepcion_de_la_herramienta_se_devuelve_como_error(sandbox):

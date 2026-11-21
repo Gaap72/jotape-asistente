@@ -381,6 +381,7 @@ def main() -> None:
         help="Segundo plano: icono junto al reloj, siempre escuchando (como JotaPe.pyw pero con consola).",
     )
     parser.add_argument("--web", action="store_true", help="Abre la interfaz web local en el navegador (http://127.0.0.1:8765).")
+    parser.add_argument("--diagnostico", action="store_true", help="Revisa que todo esté listo en este equipo y dice cómo arreglarlo.")
     parser.add_argument("--no-abrir", action="store_true", help="Con --web: no abrir el navegador automáticamente.")
     args = parser.parse_args()
 
@@ -391,6 +392,10 @@ def main() -> None:
     logging.getLogger(__name__).info("=== Inicio (%s) ===", modo)
     print(f"📝 Log: {ruta_log}")
 
+    if args.diagnostico:
+        from core.diagnostics import print_report
+
+        sys.exit(0 if print_report() else 1)
     if args.fondo:
         from core.background import run_background
 

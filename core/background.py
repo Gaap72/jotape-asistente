@@ -225,6 +225,14 @@ class BackgroundAssistant:
                 except Exception as exc:  # sin permiso para el teclado global: sigue sin atajo
                     logger.warning("Atajo %s no disponible: %s", HOTKEY, exc)
                     self.atajo = None
+            from core import timers
+
+            def avisar_temporizador(titulo: str, mensaje: str) -> None:
+                self.notify(titulo, mensaje)
+                _beep(WAKE_BEEP)
+                self.voz.say(mensaje, interruptible=False)
+
+            timers.set_notifier(avisar_temporizador)
             self.notify(f"{nombre} listo", f"Di «{nombre}» o «JP». Ctrl+Shift+Espacio sobre un texto seleccionado.")
             sesion = VoiceSession(
                 self.voz,

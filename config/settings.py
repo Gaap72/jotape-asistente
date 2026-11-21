@@ -11,6 +11,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+_PROJECT_DIR = Path(__file__).resolve().parent.parent
+
+# Sin internet: el diccionario de tokens (tiktoken) vive en el proyecto, no en la carpeta
+# temporal de Windows (que se limpia), y las librerías de modelos no buscan actualizaciones.
+os.environ.setdefault("TIKTOKEN_CACHE_DIR", str(_PROJECT_DIR / "models" / "tiktoken"))
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+
 try:
     from dotenv import load_dotenv
 
@@ -18,7 +26,7 @@ try:
 except ImportError:  # python-dotenv es opcional
     pass
 
-DEFAULT_MODEL: str = "llama3.1"
+DEFAULT_MODEL: str = "qwen3:4b-instruct"  # medido con evaluar.py: 8/9 frente a 6/9 de llama3.1
 DEFAULT_BASE_URL: str = "http://localhost:11434/v1"
 DEFAULT_OPENAI_BASE_URL: str = "https://api.openai.com/v1"
 DEFAULT_MEMORY_FILE: str = str(Path(__file__).resolve().parent.parent / "data" / "memoria.json")

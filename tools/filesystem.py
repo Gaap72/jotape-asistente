@@ -18,6 +18,11 @@ GREP_MAX_RESULTS: int = 500
 SKIP_DIRS = frozenset({".git", "node_modules", "venv", ".venv", "__pycache__"})
 
 
+def counted(items: List[str], nombre: str) -> Dict[str, Any]:
+    """Devuelve la lista con su total ya contado: los modelos pequeños cuentan mal (dijo 9 de 10)."""
+    return {"total": len(items), nombre: items}
+
+
 # ------------------------------------------------- reglas de confirmación
 def _confirm_write(args: Dict[str, Any]) -> Optional[str]:
     ruta = resolve(args.get("path", ""))
@@ -73,7 +78,7 @@ def read_file(path: str, offset: int = 0, limit: Optional[int] = None) -> str:
 
 
 @tool
-def list_files(path: str = ".", recursive: bool = False) -> List[str]:
+def list_files(path: str = ".", recursive: bool = False) -> Dict[str, Any]:
     """Lista los archivos de una carpeta.
 
     Args:
@@ -96,11 +101,11 @@ def list_files(path: str = ".", recursive: bool = False) -> List[str]:
         for f in full_path.iterdir():
             if f.is_file():
                 files.append(f.name)
-    return sorted(files)
+    return counted(sorted(files), "archivos")
 
 
 @tool
-def glob_files(pattern: str, root: str = ".") -> List[str]:
+def glob_files(pattern: str, root: str = ".") -> Dict[str, Any]:
     """Busca archivos por patrón de nombre (p. ej. '*.py') dentro de una carpeta y sus subcarpetas.
 
     Args:
@@ -112,11 +117,11 @@ def glob_files(pattern: str, root: str = ".") -> List[str]:
     for path in full_root.rglob(pattern):
         if path.is_file() and not SKIP_DIRS.intersection(path.parts):
             matches.append(str(path.relative_to(full_root)))
-    return sorted(matches)
+    return counted(sorted(matches), "archivos")
 
 
 @tool
-def grep_files(pattern: str, path: str = ".", include: Optional[str] = None) -> List[str]:
+def grep_files(pattern: str, path: str = ".", include: Optional[str] = None) -> Dict[str, Any]:
     """Busca un texto o expresión regular dentro de los archivos de una carpeta. Devuelve 'archivo:línea: texto'.
 
     Args:
@@ -142,11 +147,11 @@ def grep_files(pattern: str, path: str = ".", include: Optional[str] = None) -> 
                         rel = file_path.relative_to(full_path)
                         results.append(f"{rel}:{i}: {line.rstrip()}")
                         if len(results) >= GREP_MAX_RESULTS:
-                            results.append(f"... (se alcanzó el máximo de {GREP_MAX_RESULTS} resultados)")
-                            return results
+                            return {**counted(results, "coincidencias"),
+                                    "aviso": f"Se alcanzó el máximo de {GREP_MAX_RESULTS}; puede haber más."}
         except Exception:
             continue
-    return results
+    return counted(results, "coincidencias")
 
 
 # ------------------------------------------------------------ escritura

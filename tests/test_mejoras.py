@@ -303,3 +303,71 @@ def test_estados_del_icono_y_aviso_de_tareas_largas(monkeypatch):
     asistente.pausa.set()
     asistente._set_icon("hablando")
     assert iconos[-1] == ("title", "JotaPe: en pausa")
+
+
+# ------------------------------------------------- hora, fecha y temporizadores
+from datetime import datetime as _dt  # noqa: E402
+
+from core import timers  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    "texto, segundos",
+    [("pon un temporizador de 10 minutos", 600), ("avísame en media hora", 1800), ("una hora y media", 5400),
+     ("avísame en 1,5 horas", 5400), ("2 minutos y 30 segundos", 150), ("temporizador de cinco minutos", 300),
+     ("pon un temporizador", None)],
+)
+def test_duraciones(texto, segundos):
+    assert timers.parse_duration(texto) == segundos
+
+
+@pytest.mark.parametrize("h, m, frase", [(15, 25, "Son las 3 y 25 de la tarde."), (1, 0, "Es la una en punto de la madrugada."),
+                                         (12, 0, "Son las 12 del mediodía."), (9, 15, "Son las 9 y cuarto de la mañana.")])
+def test_hora_hablada(h, m, frase):
+    assert timers.spoken_time(_dt(2026, 11, 19, h, m)) == frase
+
+
+@pytest.mark.parametrize(
+    "orden, esperado",
+    [("¿Qué hora es?", VoiceIntent("time")), ("¿Qué día es hoy?", VoiceIntent("date")),
+     ("Pon un temporizador de 10 minutos para sacar la pizza", VoiceIntent("timer", "sacar la pizza", "600")),
+     ("cancela el temporizador", VoiceIntent("timer_cancel")), ("¿Cuánto falta?", VoiceIntent("timer_list")),
+     ("¿Qué hora es en Japón?", None), ("La hora de la cena es a las 8", None)],
+)
+def test_ordenes_de_hora_y_temporizador(orden, esperado):
+    assert parse_intent(orden) == esperado
+
+
+def test_temporizador_suena_y_se_cancela(monkeypatch):
+    avisos = []
+    monkeypatch.setattr(timers, "_notifier", lambda titulo, mensaje: avisos.append(mensaje))
+    hecho = threading.Event()
+    timers.set_notifier(lambda t, m: (avisos.append(m), hecho.set()))
+    timers.start_timer(1, "probar")
+    assert hecho.wait(3) and avisos == ["Terminó el temporizador de 1 segundo: probar."]
+    timers.start_timer(60)
+    assert len(timers.list_timers()) == 1 and timers.cancel_timers() == 1 and timers.list_timers() == []
+    with pytest.raises(ValueError):
+        timers.start_timer(0)
+
+
+def test_temporizador_por_voz():
+    voz = VozFalsa()
+    handle_intent(VoiceIntent("timer", "", "90"), voz, threading.Event(), log=lambda s: None)
+    assert voz.dicho == ["Listo, temporizador de 1 minuto y 30 segundos."]
+    handle_intent(VoiceIntent("timer_cancel"), voz, threading.Event(), log=lambda s: None)
+    assert voz.dicho[-1] == "Cancelé el temporizador."
+
+
+def test_que_dice_la_pantalla_siempre_lee_la_pantalla(no_ollama, tmp_path, monkeypatch):
+    import core.screen as screen
+    from core.agent import Agent
+    from tests.test_agent import FakeClient, chunk, correr
+
+    monkeypatch.setattr(screen, "read_screen", lambda whole_screen=False: "Error: falta numpy")
+    agente = Agent(extensions_dir=str(tmp_path / "x"))
+    agente.client = FakeClient([[chunk("Te falta instalar numpy.")]])
+    eventos = correr(agente, "¿Qué error me sale?")
+    assert eventos[0] == {"type": "tool_call", "tool": "leer_pantalla", "arguments": {}}
+    assert "falta numpy" in agente.client.peticiones[0]["messages"][-1]["content"]
+    assert agente.tool_executor.private_reads == {"leer_pantalla"}  # la pantalla cuenta como dato privado

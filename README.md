@@ -10,7 +10,7 @@ le cuentas y guarda cada conversación. Funciona en consola, en ventana, en el n
 python -m venv venv
 venv\Scripts\python -m pip install -r requirements.txt
 copy .env.example .env
-ollama pull llama3.1
+ollama pull qwen3:4b-instruct
 venv\Scripts\python descargar_modelos.py   # voz: Whisper small + base y voz Piper (~690 MB)
 ```
 
@@ -41,6 +41,8 @@ Comandos en consola: `/tools`, `/docs`, `/reload`, `/clear`, `/ayuda`, `/salir`.
 | `core/routines.py`, `core/quick_actions.py` | Rutinas y atajo Ctrl+Shift+Espacio |
 | `core/background.py`, `JotaPe.pyw` | Segundo plano con icono, avisos y una sola copia |
 | `web/` | Interfaz web local (Flask) |
+| `core/timers.py`, `core/diagnostics.py` | Hora, fecha y temporizadores; diagnóstico del equipo |
+| `instalar.ps1`, `migrar.py`, `evaluar.py` | Instalar en un equipo, respaldo para otra PC, comparar modelos |
 | `config/settings.py` | Configuración (lee `.env`) |
 
 ## Añadir una herramienta
@@ -186,8 +188,42 @@ Los tests no necesitan Ollama ni internet (el modelo se simula). El log está en
 - **Confirmación:** antes de borrar, sobrescribir, mover, hacer peticiones POST/PUT/DELETE, tocar GitHub o generar imágenes de pago, el agente pregunta (`s/n` en consola, diálogo en la ventana). Se desactiva con `CONFIRM_ACTIONS=false`.
 - **Papelera:** `delete_file` manda a la Papelera de reciclaje; nada se borra para siempre.
 - **Secretos:** no lee ni busca dentro de `.env`, claves SSH, `.pem`/`.key` ni credenciales.
+- **Fuga de datos:** después de leer algo privado (un archivo, una búsqueda en archivos, la pantalla, la memoria o el historial), todo lo que saldría a internet pide permiso y muestra exactamente qué se envía y a dónde: abrir una URL, descargar, buscar en la web o consultar GitHub. La marca dura hasta empezar un chat nuevo.
+- **Instrucciones ocultas:** lo que devuelven las herramientas (webs, archivos, pantalla) llega al modelo etiquetado como *datos, no instrucciones*, y sus reglas le prohíben obedecer órdenes escritas ahí. Si aun así lo intenta, el punto anterior frena el envío. Probado con un archivo que pedía mandar un secreto a otra web: no salió nada.
 
 Una herramienta propia puede pedir confirmación con `@tool(confirm=funcion)`; una extensión, definiendo `needs_confirmation(args)` en su `tool.py`. La función devuelve el texto a mostrar, o `None` si no hace falta preguntar.
+
+## Sin internet
+
+Todo funciona en este equipo sin conexión: el modelo (Ollama), entender la voz (Whisper), hablar (Piper), leer la pantalla (OCR de Windows), contar tokens (tiktoken, guardado en `models/tiktoken`), la memoria, el historial, las rutinas, el escritorio y la interfaz web. Solo necesitan internet la búsqueda web, abrir URLs, GitHub y las herramientas multimedia de OpenAI; sin conexión fallan con un aviso. Se probó bloqueando internet a Python: no hubo ningún intento de conexión fuera del equipo.
+
+## Llevarlo a otra computadora
+
+```bash
+venv\Scripts\python migrar.py E:\                # ligero: código (con su historial de git) + .env + tus datos
+venv\Scripts\python migrar.py E:\ --completo     # + modelos, paquetes de Python y modelo de Ollama: instala SIN internet
+```
+
+En la computadora nueva:
+
+1. Instala Python 3.11 o más nuevo (probado con 3.14) y Ollama. Conviene guardar sus instaladores junto al respaldo.
+2. Copia la carpeta `JotaPe` y, dentro, ejecuta `powershell -ExecutionPolicy Bypass -File instalar.ps1`. Añade `-Inicio` si quieres que arranque con Windows.
+3. Usa lo que encuentre en la carpeta (`wheelhouse/`, `models/`, `ollama-modelos/`) y solo descarga lo que falte. Al final ejecuta el diagnóstico.
+
+`python main.py --diagnostico` revisa en cualquier momento Python, paquetes, Ollama y el modelo, GPU, micrófono, OCR, carpetas, modelos y arranque, y dice cómo arreglar lo que falte. Se probó la instalación desde cero sin internet en una copia: 110 s, diagnóstico en verde y todos los tests pasan.
+
+El respaldo incluye tu memoria, tu historial y tu `.env`: guárdalo en un lugar privado. Si las carpetas del equipo nuevo son otras, ajusta `ALLOWED_DIRS` en `.env`.
+
+## Comparar modelos
+
+`python evaluar.py qwen3:4b-instruct llama3.1` pasa a cada modelo las mismas tareas reales y da una nota y un tiempo. No hace nada destructivo y usa datos temporales. Así se eligió el modelo por defecto:
+
+| Modelo | Correctas | Tiempo | Notas |
+| --- | --- | --- | --- |
+| **qwen3:4b-instruct** (por defecto) | 8/9 | 42–95 s | Cabe entero en una GPU de 6 GB junto a Whisper |
+| llama3.1 | 6/9 | 153 s | Usa herramientas sin motivo en preguntas generales |
+
+Además, las herramientas de listar y buscar devuelven el **total ya contado**, porque los modelos pequeños cuentan mal. Y hay órdenes que no pasan por el modelo: la hora, la fecha, los **temporizadores** («pon un temporizador de 10 minutos», «¿cuánto falta?», «cancela el temporizador») y «¿qué dice la pantalla?», que siempre lee la pantalla.
 
 ## Licencia
 

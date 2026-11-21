@@ -37,6 +37,13 @@ WINDOW_RE = re.compile(
     r"^\s*(?:por favor\s+)?(?P<verbo>cambia a|ve a|pasa a|enfoca|mu[eé]strame|minimiza|maximiza|restaura|cierra)\s*(?P<w>[^?!]*?)[\s.!]*$",
     re.IGNORECASE,
 )
+# Frase completa: «¿qué hora es en Japón?» no es la hora local y va al agente.
+_SUFIJO = r"(?: ahora| ahorita| por favor| jotape| jp)*$"
+TIME_RE = re.compile(r"^(?:oye )?(?:que hora es|que horas son|dime la hora|me dices la hora|la hora)" + _SUFIJO)
+DATE_RE = re.compile(r"^(?:oye )?(?:que dia es( hoy)?|que fecha es( hoy)?|a cuantos estamos( hoy)?|dime la fecha|que dia de la semana es( hoy)?)" + _SUFIJO)
+TIMER_RE = re.compile(r"\b(?:temporizador|avisame en|cuenta|alarma en|recuerdame en|cronometra)\b")
+TIMER_CANCEL_RE = re.compile(r"\b(?:cancela|quita|borra|para|deten)\b.*\btemporizador")
+TIMER_LIST_RE = re.compile(r"\b(?:cuanto falta|cuanto queda|que temporizadores)\b")
 THIS_WINDOW = frozenset({"", "esta", "esto", "ventana", "la ventana", "esta ventana", "la ventana actual", "todo"})
 FOLDER_RE = re.compile(r"^(?:la |el )?(?:carpeta|directorio)\s+(?:de\s+)?(?P<carpeta>.+)$", re.IGNORECASE)
 WRITE_RE = re.compile(rf"^\s*(?:por favor\s+)?(?:{_WRITE}|modo dictado|empieza a escribir|ponte a escribir)\b(?P<resto>.*)$", re.IGNORECASE | re.DOTALL)
@@ -97,6 +104,22 @@ def parse_intent(orden: str) -> Optional[VoiceIntent]:
         if COMPOSE_RE.search(m.group("resto")):
             return None
         return VoiceIntent("dictate", text=_limpiar_relleno(m.group("resto")))
+    if len(plano.split()) <= 8:
+        if TIME_RE.search(plano):
+            return VoiceIntent("time")
+        if DATE_RE.search(plano):
+            return VoiceIntent("date")
+        if TIMER_CANCEL_RE.search(plano):
+            return VoiceIntent("timer_cancel")
+        if TIMER_LIST_RE.search(plano):
+            return VoiceIntent("timer_list")
+    if TIMER_RE.search(plano):
+        from core.timers import parse_duration
+
+        segundos = parse_duration(orden)
+        if segundos:
+            motivo = re.split(r"\b(?:para|que)\b", orden, maxsplit=1)
+            return VoiceIntent("timer", text=str(segundos), app=motivo[1].strip(" .,") if len(motivo) > 1 else "")
     from core.routines import find_routine
 
     try:
@@ -244,6 +267,27 @@ def handle_intent(
 
         prefs, frase = apply_change(intento.text)
         log(f"🔊 Voz: {describe(prefs)}")
+        voz.say(frase, interruptible=False)
+        return
+    if intento.kind in ("time", "date", "timer", "timer_cancel", "timer_list"):
+        from core import timers
+
+        if intento.kind == "time":
+            frase = timers.spoken_time()
+        elif intento.kind == "date":
+            frase = timers.spoken_date()
+        elif intento.kind == "timer":
+            info = timers.start_timer(int(intento.text), intento.app)
+            frase = f"Listo, temporizador de {timers.describe_duration(info.segundos)}."
+        elif intento.kind == "timer_cancel":
+            n = timers.cancel_timers()
+            frase = "Cancelé el temporizador." if n == 1 else f"Cancelé {n} temporizadores." if n else "No hay temporizadores."
+        else:
+            activos = timers.list_timers()
+            frase = ("No hay temporizadores." if not activos else
+                     " ".join(f"Faltan {timers.describe_duration(t.restante())}" + (f" para {t.motivo}." if t.motivo else ".")
+                              for t in activos))
+        log(f"🕒 {frase}")
         voz.say(frase, interruptible=False)
         return
     if intento.kind == "routine":

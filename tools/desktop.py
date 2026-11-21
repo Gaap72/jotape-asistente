@@ -70,9 +70,10 @@ def leer_pantalla(toda: bool = False) -> str:
 
 
 @tool
-def listar_ventanas() -> List[str]:
+def listar_ventanas() -> Dict[str, Any]:
     """Lista las ventanas abiertas (sus títulos)."""
-    return desktop.list_windows()
+    ventanas = desktop.list_windows()
+    return {"total": len(ventanas), "ventanas": ventanas}
 
 
 @tool(confirm=_confirm_ventana)

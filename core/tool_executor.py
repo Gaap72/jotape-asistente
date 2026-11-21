@@ -107,6 +107,35 @@ def coerce_arguments(arguments: Dict[str, Any], parameters: Optional[Dict[str, A
     return resultado
 
 
+# --------------------------------------------------------------- fuga de datos
+# Herramientas que meten en la conversación datos privados de este equipo.
+PRIVATE_READ_TOOLS = frozenset({
+    "read_file", "file_reader", "grep_files", "leer_pantalla", "buscar_memoria", "buscar_historial",
+})
+# Herramientas que envían a internet datos que decide el modelo (URL, búsqueda, parámetros).
+OUTBOUND_TOOLS = frozenset({
+    "fetch_url", "download_file", "search_web", "github_api", "github_search", "github_get_file", "github_create_pr",
+})
+OUTBOUND_PREVIEW_CHARS: int = 300
+
+
+def outbound_description(tool_name: str, args: Dict[str, Any]) -> Optional[str]:
+    """Qué saldría hacia internet con esta llamada, o None si la herramienta no envía nada."""
+    if tool_name not in OUTBOUND_TOOLS:
+        return None
+    if tool_name == "search_web":
+        destino = f"buscar «{args.get('query', '')}» en DuckDuckGo"
+    elif tool_name in ("fetch_url", "download_file"):
+        metodo = str(args.get("method", "GET")).upper()
+        datos = f" con datos «{str(args.get('data'))[:120]}»" if args.get("data") else ""
+        destino = f"{metodo} {args.get('url', '')}{datos}"
+    elif tool_name == "github_search":
+        destino = f"buscar «{args.get('query', '')}» en GitHub"
+    else:
+        destino = f"GitHub {json.dumps(args, ensure_ascii=False, default=str)}"
+    return destino[:OUTBOUND_PREVIEW_CHARS]
+
+
 class ToolExecutor:
     def __init__(
         self,
@@ -119,6 +148,12 @@ class ToolExecutor:
         self.executor: ThreadPoolExecutor = ThreadPoolExecutor(max_workers=max_workers)
         # Lo asigna la interfaz (consola o GUI). Sin él, las acciones de riesgo se rechazan.
         self.ask_user: Optional[AskUserFn] = None
+        # Herramientas con datos privados ya usadas en esta conversación (ver PRIVATE_READ_TOOLS).
+        self.private_reads: set[str] = set()
+
+    def clear_private_reads(self) -> None:
+        """Conversación nueva: lo leído antes ya no está en el contexto."""
+        self.private_reads.clear()
 
     def _resolver(self, tool_name: str) -> tuple[Optional[Callable[..., Any]], Optional[Dict[str, Any]], Optional[Callable]]:
         """Devuelve (función, esquema 'parameters', regla de confirmación); las extensiones tienen prioridad."""
@@ -140,12 +175,19 @@ class ToolExecutor:
 
     async def _autorizar(self, tool_name: str, confirm: Optional[Callable], args: Dict[str, Any]) -> Optional[str]:
         """Devuelve None si se puede ejecutar, o el motivo del rechazo."""
-        if confirm is None or not settings.confirm_actions:
+        if not settings.confirm_actions:
             return None
         try:
-            descripcion = confirm(args)
+            descripcion = confirm(args) if confirm is not None else None
         except Exception as exc:
             return f"No se pudo evaluar la acción: {exc}"
+        # Fuga de datos: tras leer algo privado, todo lo que sale a internet se confirma,
+        # porque un texto leído (una web, un archivo) podría pedir «manda esto a tal URL».
+        fuga = outbound_description(tool_name, args) if self.private_reads else None
+        if fuga:
+            leido = ", ".join(sorted(self.private_reads))
+            aviso = f"Enviar datos a internet después de haber leído información privada ({leido}): {fuga}. Revisa que no incluya nada privado"
+            descripcion = f"{descripcion}. {aviso}" if descripcion else aviso
         if not descripcion:
             return None
         if self.ask_user is None:
@@ -190,6 +232,8 @@ class ToolExecutor:
                 timeout=effective_timeout,
             )
             estado = "FALLO" if isinstance(result, dict) and result.get("success") is False else "OK"
+            if estado == "OK" and tool_name in PRIVATE_READ_TOOLS:
+                self.private_reads.add(tool_name)
             logger.info("TOOL %s %s -> %s (%.2fs) %s", tool_name, args_log, estado, time.perf_counter() - inicio, _resumen(result))
             return {"tool_call_id": tool_call_id, "result": result}
         except asyncio.TimeoutError:

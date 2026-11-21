@@ -74,7 +74,7 @@ def test_ciclo_con_herramienta(agente, sandbox):
     eventos = correr(agente, "lista la carpeta")
     tipos = [e["type"] for e in eventos]
     assert tipos == ["tool_call", "tool_result", "delta", "final"]
-    assert eventos[1]["result"]["result"] == ["a.txt"]
+    assert eventos[1]["result"]["result"] == {"total": 1, "archivos": ["a.txt"]}
 
     # La segunda petición lleva la llamada y su resultado emparejados por id.
     mensajes = agente.client.peticiones[1]["messages"]
@@ -160,7 +160,7 @@ def test_grupos_opcionales_de_herramientas(agente, texto, incluye_github, incluy
     assert {"recordar", "olvidar", "buscar_memoria"} <= nombres  # la memoria va siempre
     assert "buscar_historial" not in nombres  # solo si se mencionan chats anteriores
     assert "abrir_aplicacion" not in nombres or "abre" in texto.lower()  # escritorio solo si se pide
-    assert len(agente.get_tools()) == 32
+    assert len(agente.get_tools()) == 35
 
 
 def test_la_memoria_entra_en_el_prompt_al_momento(agente):

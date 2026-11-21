@@ -239,7 +239,7 @@ class SesionFalsa:
 
 
 def test_sesion_pasa_al_agente_y_encadena_interrupciones():
-    voz = SesionFalsa(["¿qué hora es?"], ["abre chrome y escribe hola", None])
+    voz = SesionFalsa(["¿cuál es la capital de Francia?"], ["abre chrome y escribe hola", None])
     preguntas = []
     abiertos = []
     import core.voice_session as vs
@@ -250,7 +250,7 @@ def test_sesion_pasa_al_agente_y_encadena_interrupciones():
         sesion.loop(threading.Event())
     finally:
         vs.handle_intent = original
-    assert preguntas == ["¿qué hora es?"]
+    assert preguntas == ["¿cuál es la capital de Francia?"]
     assert abiertos[0].kind == "dictate" and abiertos[0].app == "chrome"
 
 
