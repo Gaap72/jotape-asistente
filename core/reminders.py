@@ -234,18 +234,120 @@ def speak_when(momento: datetime, ahora: Optional[datetime] = None) -> str:
     return f"el {DIAS[momento.weekday()]} {momento.day} de {MESES[momento.month - 1]} {hora}"
 
 
+# ----------------------------------------------------------------------- repeticiones
+_REPEAT_DAILY = re.compile(r"\b(?:cada dia|todos los dias|diariamente|a diario)\b")
+_REPEAT_WEEKDAYS = re.compile(r"\b(?:entre semana|de lunes a viernes|los dias laborables|cada dia laborable)\b")
+_REPEAT_WEEKLY = re.compile(r"\b(?:cada|todos los) (?P<w>" + "|".join(WEEKDAYS) + r")s?\b")
+_REPEAT_INTERVAL = re.compile(r"\bcada (?:(?P<n>\d+) (?P<u>minutos?|horas?)|(?P<una>media hora|hora))\b")
+
+
+def parse_repeat(texto: str) -> Tuple[str, List[Tuple[int, int]]]:
+    """'cada lunes a las 9 …' -> ('semanal', [trozo]); ('', []) si no se repite.
+
+    Valores: 'diario', 'laborables', 'semanal' o 'cada:<minutos>'.
+    """
+    t = _plano(texto)
+    if (m := _REPEAT_INTERVAL.search(t)):
+        if m.group("una"):
+            minutos = 30 if m.group("una") == "media hora" else 60
+        else:
+            minutos = int(m.group("n")) * (60 if m.group("u").startswith("hora") else 1)
+        return f"cada:{max(1, minutos)}", [m.span()]
+    if (m := _REPEAT_WEEKDAYS.search(t)):
+        return "laborables", [m.span()]
+    if (m := _REPEAT_WEEKLY.search(t)):
+        return "semanal", [m.span()]
+    if (m := _REPEAT_DAILY.search(t)):
+        return "diario", [m.span()]
+    return "", []
+
+
+def _paso(repetir: str) -> timedelta:
+    if repetir.startswith("cada:"):
+        return timedelta(minutes=int(repetir.split(":")[1]))
+    return timedelta(weeks=1) if repetir == "semanal" else timedelta(days=1)
+
+
+def next_occurrence(repetir: str, anterior: datetime, ahora: datetime) -> datetime:
+    """La siguiente vez después de `ahora` (una sola, aunque se hayan perdido varias con el equipo apagado)."""
+    paso = _paso(repetir)
+    siguiente = anterior + paso
+    if siguiente <= ahora:
+        siguiente += paso * (int((ahora - siguiente) / paso) + 1)
+    while repetir == "laborables" and siguiente.weekday() >= 5:
+        siguiente += timedelta(days=1)
+    return siguiente
+
+
+def describe_repeat(repetir: str, momento: datetime) -> str:
+    """'diario' -> «todos los días a las 8 de la mañana»; 'cada:120' -> «cada 2 horas»."""
+    from core.agent import WEEKDAYS as DIAS
+
+    hora = "a " + _hora_hablada(momento)
+    if repetir == "diario":
+        return f"todos los días {hora}"
+    if repetir == "laborables":
+        return f"de lunes a viernes {hora}"
+    if repetir == "semanal":
+        return f"cada {DIAS[momento.weekday()]} {hora}"
+    if repetir.startswith("cada:"):
+        minutos = int(repetir.split(":")[1])
+        if minutos == 30:
+            return "cada media hora"
+        if minutos % 60 == 0:
+            return "cada hora" if minutos == 60 else f"cada {minutos // 60} horas"
+        return f"cada {minutos} minutos"
+    return ""
+
+
+def parse_reminder(texto: str, ahora: Optional[datetime] = None) -> Optional[Tuple[When, str]]:
+    """(cuándo es la primera vez, repetición). None si no se entiende cuándo."""
+    ahora = (ahora or datetime.now()).replace(second=0, microsecond=0)
+    repetir, trozos = parse_repeat(texto)
+    if repetir.startswith("cada:"):
+        return When(ahora + _paso(repetir), trozos), repetir
+    # Se tapa la repetición antes de buscar la fecha («cada lunes» no es «el lunes» suelto), con
+    # letras que _plano conserva para que las posiciones sigan valiendo para extract_what.
+    t = _plano(texto)
+    for ini, fin in trozos:
+        t = t[:ini] + "q" * (fin - ini) + t[fin:]
+    # Si se repite, la hora se entiende desde el inicio del día: «cada día a las 8» = 8 de la mañana.
+    cuando = parse_when(t, ahora.replace(hour=0, minute=0) if repetir else ahora)
+    if cuando is None and not repetir:
+        return None
+    if cuando is None:
+        cuando = When(ahora.replace(hour=DEFAULT_HOUR, minute=0), [])  # «cada día» sin hora: a las 9
+    momento = cuando.momento
+    if repetir:
+        if repetir == "semanal":
+            objetivo = WEEKDAYS.index(_REPEAT_WEEKLY.search(_plano(texto)).group("w"))
+            momento = momento.replace(year=ahora.year, month=ahora.month, day=ahora.day)
+            momento += timedelta(days=(objetivo - momento.weekday()) % 7)
+            if momento <= ahora:
+                momento += timedelta(weeks=1)
+        while momento <= ahora or (repetir == "laborables" and momento.weekday() >= 5):
+            momento += timedelta(days=1)
+    return When(momento, cuando.spans + trozos), repetir
+
+
 # -------------------------------------------------------------------- almacenamiento
 @dataclass
 class Reminder:
     id: int
-    cuando: str  # ISO 'YYYY-MM-DDTHH:MM'
+    cuando: str  # ISO 'YYYY-MM-DDTHH:MM' (la próxima vez, si se repite)
     texto: str
     creado: str
     avisado: bool = False
+    repetir: str = ""  # '' una vez · 'diario' · 'laborables' · 'semanal' · 'cada:<minutos>'
 
     @property
     def momento(self) -> datetime:
         return datetime.fromisoformat(self.cuando)
+
+    def descripcion(self, ahora: Optional[datetime] = None) -> str:
+        """«mañana a las 8…» o «todos los días a las 8… (próximo: mañana a las 8…)»."""
+        proximo = speak_when(self.momento, ahora)
+        return f"{describe_repeat(self.repetir, self.momento)} (próximo: {proximo})" if self.repetir else proximo
 
 
 def _ruta() -> Path:
@@ -274,7 +376,7 @@ def _guardar(recordatorios: List[Reminder]) -> None:
     temporal.replace(ruta)
 
 
-def add_reminder(momento: datetime, texto: str) -> Reminder:
+def add_reminder(momento: datetime, texto: str, repetir: str = "") -> Reminder:
     texto = " ".join(texto.split()).strip(" .,")
     if not texto:
         raise ValueError("¿Qué quieres que te recuerde?")
@@ -283,10 +385,10 @@ def add_reminder(momento: datetime, texto: str) -> Reminder:
     with _lock:
         todos = _cargar()
         r = Reminder(max((x.id for x in todos), default=0) + 1, momento.strftime("%Y-%m-%dT%H:%M"),
-                     texto[0].upper() + texto[1:], datetime.now().strftime("%Y-%m-%dT%H:%M"))
+                     texto[0].upper() + texto[1:], datetime.now().strftime("%Y-%m-%dT%H:%M"), repetir=repetir)
         todos.append(r)
         _guardar(todos)
-    logger.info("Recordatorio %d para %s: %s", r.id, r.cuando, r.texto)
+    logger.info("Recordatorio %d para %s%s: %s", r.id, r.cuando, f" ({repetir})" if repetir else "", r.texto)
     return r
 
 
@@ -307,18 +409,25 @@ def delete_reminder(ident: int) -> Reminder:
 
 
 def due(ahora: Optional[datetime] = None) -> List[Tuple[Reminder, bool]]:
-    """Marca como avisados los que tocan y los devuelve con «atrasado» (True si pasó hace rato)."""
+    """Devuelve los que tocan con «atrasado» (True si pasó hace rato).
+
+    Los de una vez quedan avisados; los que se repiten se reprograman para la próxima vez.
+    """
     ahora = ahora or datetime.now()
     with _lock:
         todos = _cargar()
         tocan = [r for r in todos if not r.avisado and r.momento <= ahora]
+        avisos = [(Reminder(**asdict(r)), ahora - r.momento > LATE_AFTER) for r in tocan]
         for r in tocan:
-            r.avisado = True
+            if r.repetir:
+                r.cuando = next_occurrence(r.repetir, r.momento, ahora).strftime("%Y-%m-%dT%H:%M")
+            else:
+                r.avisado = True
         if tocan:
             # Se guardan solo los últimos avisados para no crecer sin fin.
             avisados = [r for r in todos if r.avisado][-50:]
             _guardar([r for r in todos if not r.avisado] + avisados)
-    return [(r, ahora - r.momento > LATE_AFTER) for r in tocan]
+    return avisos
 
 
 # ---------------------------------------------------------------------- programador
@@ -333,6 +442,8 @@ def fire_due(ahora: Optional[datetime] = None) -> int:
     for r, atrasado in avisos:
         mensaje = (f"Recordatorio atrasado (era para {r.momento:%d/%m %H:%M}): {r.texto}" if atrasado
                    else f"Recordatorio: {r.texto}")
+        if r.repetir:
+            mensaje += f" ({describe_repeat(r.repetir, r.momento)})"
         timers._notifier("⏰ JotaPe", mensaje)
     return len(avisos)
 
@@ -356,6 +467,12 @@ def start_scheduler() -> bool:
                 fire_due()
             except Exception:
                 logger.exception("Error revisando recordatorios")
+            try:
+                from core import watchers
+
+                watchers.tick()  # vigilancias de carpetas y comandos repetidos
+            except Exception:
+                logger.exception("Error revisando vigilancias")
             time.sleep(CHECK_SECONDS)
 
     _scheduler_thread = threading.Thread(target=bucle, daemon=True, name="jotape-recordatorios")

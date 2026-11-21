@@ -41,6 +41,23 @@ REMINDERS_LIST_RE = re.compile(r"^(?:que|cuales|mis) recordatorios(?: tengo| hay
 NOTES_OPEN_RE = re.compile(r"^(?:abre|abrir|muestrame|ensename) (?:mis|las) notas$")
 NOTES_READ_RE = re.compile(r"^(?:lee|leeme|dime|repasa) (?:mis|las) (?:ultimas )?notas$|^que notas tengo$|^mis notas$")
 NOTES_TO_READ: int = 5
+# Tareas en segundo plano (core/jobs) y vigilancias (core/watchers).
+_N = r"(?: (?:numero )?(?P<n>\d+|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez))?"
+TASKS_RE = re.compile(r"^(?:como (?:van|va) (?:las |la |mis )?tareas?|que tareas (?:hay|tengo|estan corriendo)"
+                      r"|estado de (?:las |la )?tareas?|(?:mis|las) tareas)" + _N + "$")
+TASK_STOP_RE = re.compile(r"^(?:deten|detener|para|cancela|termina|mata) (?:la )?tarea" + _N + "$")
+WATCHES_RE = re.compile(r"^(?:que (?:estas vigilando|vigilas|vigilancias (?:hay|tengo))|(?:mis|las) vigilancias)$")
+WATCH_REMOVE_RE = re.compile(r"^(?:por favor )?(?:quita|borra|elimina|cancela|deten|desactiva) (?:la vigilancia" + _N +
+                             r"|(?P<todas>todas) (?:las |mis )?vigilancias)$")
+COMMAND_LIKE_RE = re.compile(r"^(?:el |un )?(?:comando|git|npm|npx|node|dotnet|python|py|pip|pytest|yarn|pnpm|docker"
+                             r"|winget|cargo|mvn|gradle|flutter|ping|ipconfig|dir|cd)\b")
+_NUMEROS = {"una": 1, "uno": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6, "siete": 7, "ocho": 8,
+            "nueve": 9, "diez": 10}
+
+
+def _numero(m: "re.Match[str]") -> str:
+    n = m.group("n") or ""
+    return str(_NUMEROS.get(n, n))
 # Frase completa: «¿qué hora es en Japón?» no es la hora local y va al agente.
 _SUFIJO = r"(?: ahora| ahorita| por favor| jotape| jp)*$"
 TIME_RE = re.compile(r"^(?:oye )?(?:que hora es|que horas son|dime la hora|me dices la hora|la hora)" + _SUFIJO)
@@ -129,6 +146,12 @@ def parse_intent(orden: str) -> Optional[VoiceIntent]:
             return None
         return VoiceIntent("dictate", text=_limpiar_relleno(m.group("resto")))
     if len(plano.split()) <= 8:
+        for patron, tipo in ((TASKS_RE, "tasks"), (TASK_STOP_RE, "task_stop"), (WATCHES_RE, "watches"),
+                             (WATCH_REMOVE_RE, "watch_remove")):
+            if (m := patron.search(plano)):
+                if "todas" in patron.groupindex and m.group("todas"):
+                    return VoiceIntent(tipo, text="todas")
+                return VoiceIntent(tipo, text=_numero(m) if "n" in patron.groupindex else "")
         if TIME_RE.search(plano):
             return VoiceIntent("time")
         if DATE_RE.search(plano):
@@ -172,6 +195,9 @@ def parse_intent(orden: str) -> Optional[VoiceIntent]:
         if desktop.find_folder(objetivo) is not None and desktop.find_apps(app):
             return VoiceIntent("open_in", app=app, text=objetivo)
     m = OPEN_RE.match(orden)
+    # «ejecuta git status / npm run dev / el comando …» es un comando: lo hace el agente (pide permiso).
+    if m and COMMAND_LIKE_RE.match(normalize(m.group("app"))):
+        return None
     # Solo nombres cortos: «abre la carpeta de descargas y dime…» es tarea del agente.
     if m and len(m.group("app").split()) <= 5 and " y " not in f" {m.group('app')} ":
         objetivo = m.group("app").strip()
@@ -255,6 +281,46 @@ def run_dictation(
     return total
 
 
+def tasks_and_watches(intento: VoiceIntent) -> str:
+    """Respuesta hablada para «¿cómo van las tareas?», «detén la tarea 2», «¿qué vigilas?», «quita la vigilancia 1»."""
+    from core import jobs, watchers
+
+    try:
+        if intento.kind == "watches":
+            todas = watchers.all_watches()
+            if not todas:
+                return "No estoy vigilando nada."
+            return " ".join(f"{v.id}: {v.descripcion()}." for v in todas[:5])
+        if intento.kind == "watch_remove":
+            if intento.text == "todas":
+                n = len(watchers.delete_all())
+                return "No había vigilancias." if not n else f"Quité {'la vigilancia' if n == 1 else f'las {n} vigilancias'}."
+            if not intento.text:
+                return "¿Qué número de vigilancia quito? Dime, por ejemplo: quita la vigilancia 1."
+            return f"Quité la vigilancia {watchers.delete_watch(int(intento.text)).id}."
+        tareas = jobs.list_jobs()
+        if intento.text:
+            elegida = jobs.get_job(int(intento.text))
+        else:
+            activas = [t for t in tareas if t.activa]
+            if intento.kind == "task_stop":
+                if len(activas) != 1:
+                    return ("No hay tareas en curso." if not activas else
+                            f"Hay {len(activas)} tareas en curso; dime cuál: " +
+                            ", ".join(f"la {t.id}, {t.comando[:30]}" for t in activas) + ".")
+                elegida = activas[0]
+            else:
+                if not tareas:
+                    return "No hay tareas."
+                return " ".join(f"Tarea {t.id}, {t.comando[:40]}: {t.estado()}." for t in (activas or tareas[-3:]))
+        if intento.kind == "task_stop":
+            return f"Tarea {elegida.id}: {jobs.stop_job(elegida.id).estado()}."
+        ultima = jobs.read_output(elegida, 200).splitlines()[-1:]
+        return f"Tarea {elegida.id}, {elegida.comando[:40]}: {elegida.estado()}." + (f" Última línea: {ultima[0]}" if ultima else "")
+    except LookupError as exc:
+        return str(exc)
+
+
 def _run_routine_by_voice(nombre: str, voz, stop: threading.Event, log: Callable[[str], None]) -> None:
     from core import routines
 
@@ -306,25 +372,26 @@ def handle_intent(
         if intento.kind == "reminders_list":
             pendientes = reminders.pending()
             frase = ("No tienes recordatorios." if not pendientes else
-                     " ".join(f"{reminders.speak_when(r.momento).capitalize()}: {r.texto}." for r in pendientes[:5]))
+                     " ".join(f"{r.descripcion().capitalize()}: {r.texto}." for r in pendientes[:5]))
             log(f"⏰ {frase}")
             voz.say(frase)
             return
         texto = intento.text
-        cuando = reminders.parse_when(texto)
-        if cuando is None:
+        analisis = reminders.parse_reminder(texto)
+        if analisis is None:
             voz.say("¿Cuándo te lo recuerdo?", interruptible=False)
             respuesta = voz.hear(start_timeout=8.0, stop=stop)
             texto = f"{texto} {respuesta}"
             # La fecha se busca en el texto unido: así sus posiciones sirven para recortarla de lo que hay que recordar.
-            cuando = reminders.parse_when(texto) if respuesta else None
+            analisis = reminders.parse_reminder(texto) if respuesta else None
+        cuando, repetir = analisis if analisis else (None, "")
         que = reminders.extract_what(texto, cuando) if cuando else ""
         if cuando is None or not que:
             frase = "No entendí cuándo o qué recordarte. Dímelo así: recuérdame mañana a las 8 entregar la tarea."
         else:
             try:
-                r = reminders.add_reminder(cuando.momento, que)
-                frase = f"Te lo recordaré {reminders.speak_when(r.momento)}: {r.texto}."
+                r = reminders.add_reminder(cuando.momento, que, repetir)
+                frase = f"Te lo recordaré {r.descripcion()}: {r.texto}."
             except ValueError as exc:
                 frase = str(exc)
         log(f"⏰ {frase}")
@@ -371,6 +438,11 @@ def handle_intent(
                               for t in activos))
         log(f"🕒 {frase}")
         voz.say(frase, interruptible=False)
+        return
+    if intento.kind in ("tasks", "task_stop", "watches", "watch_remove"):
+        frase = tasks_and_watches(intento)
+        log(f"⚙️ {frase}")
+        voz.say(frase, interruptible=intento.kind in ("tasks", "watches"))
         return
     if intento.kind == "routine":
         _run_routine_by_voice(intento.app, voz, stop, log)

@@ -135,7 +135,9 @@ def open_app(consulta: str) -> str:
 
 FOLDER_SEARCH_DEPTH: int = 2
 KNOWN_FOLDERS: Dict[str, str] = {"descargas": "Downloads", "documentos": "Documents", "escritorio": "Desktop",
-                                 "imagenes": "Pictures", "musica": "Music", "videos": "Videos"}
+                                 "imagenes": "Pictures", "musica": "Music", "videos": "Videos",
+                                 "programacion": "Programacion", "downloads": "Downloads", "documents": "Documents",
+                                 "desktop": "Desktop"}
 
 
 def find_folder(consulta: str) -> Optional[Path]:

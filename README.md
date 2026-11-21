@@ -45,7 +45,8 @@ En la consola, `/ayuda` lista todos los comandos: `/voz`, `/escuchar`, `/histori
 | `core/background.py`, `JotaPe.pyw` | Segundo plano con icono, avisos y una sola copia |
 | `web/` | Interfaz web local (Flask) |
 | `core/timers.py`, `core/diagnostics.py` | Hora, fecha y temporizadores; diagnóstico del equipo |
-| `core/reminders.py`, `core/notes.py` | Recordatorios con fecha (y su programador) y notas rápidas |
+| `core/reminders.py`, `core/notes.py` | Recordatorios con fecha o que se repiten (y su programador) y notas rápidas |
+| `core/jobs.py`, `core/watchers.py` | Comandos y tareas en segundo plano; vigilancias de carpetas y comandos repetidos |
 | `instalar.ps1`, `migrar.py`, `evaluar.py` | Instalar en un equipo, respaldo para otra PC, comparar modelos |
 | `config/settings.py` | Configuración (lee `.env`) |
 
@@ -83,6 +84,7 @@ Solo escucha en tu PC. Las peticiones que cambian algo exigen una cabecera propi
 | Dices o escribes | Hace |
 | --- | --- |
 | «recuérdame mañana a las 8 entregar la tarea», «el viernes a las 3 la junta», «hoy a las 5 y media de la tarde…», «en 2 horas…», «el 25 de diciembre…» | Crea un **recordatorio** en `data/recordatorios.json` |
+| «recuérdame cada día a las 8 tomar la pastilla», «cada lunes a las 9 la junta», «de lunes a viernes a las 7 revisar el correo», «cada 2 horas tomar agua», «cada media hora…» | Recordatorio **que se repite**: tras avisar se programa solo para la siguiente vez |
 | «¿qué recordatorios tengo?» | Te los lee |
 | «recuérdame comprar leche» (sin fecha) | Te pregunta «¿cuándo te lo recuerdo?» |
 | «anota: estudiar árboles binarios», «toma nota de…», «apunta…» | Guarda una **nota** con fecha en `data/notas.md` |
@@ -90,10 +92,29 @@ Solo escucha en tu PC. Las peticiones que cambian algo exigen una cabecera propi
 | «pon un temporizador de 10 minutos», «¿cuánto falta?», «cancela el temporizador» | **Temporizador** (no sobrevive a un reinicio) |
 
 - **Avisos:** suenan y muestran un aviso; en segundo plano, además, se dicen en voz alta.
-- **Equipo apagado:** si estaba apagado a esa hora, el recordatorio avisa al encender como «atrasado».
+- **Equipo apagado:** si estaba apagado a esa hora, el recordatorio avisa al encender como «atrasado». Los que se repiten avisan una vez y siguen con la próxima (no repiten todos los perdidos).
 - **Sin duplicados:** solo un JotaPe abierto avisa, aunque tengas a la vez el segundo plano y la web.
 - **Valores por defecto:** sin hora, a las 9 de la mañana. Con día pero sin «de la tarde», las horas de 1 a 6 se entienden de la tarde («mañana a las 3» = 15:00).
-- **Siempre se ejecutan:** «recuerda que…» (memoria), «anota…» (notas) y «recuérdame…» (recordatorios), aunque el modelo no llame a la herramienta.
+- **Siempre se ejecutan:** «recuerda que…» (memoria), «anota…» (notas), «recuérdame…» (recordatorios) y «quita todas las vigilancias», aunque el modelo no llame a la herramienta.
+
+## Programas, tareas largas y vigilancias
+
+JotaPe conoce tus carpetas (`ALLOWED_DIRS`) y puede usar los programas del equipo con comandos de Windows: git, dotnet, npm, node, python, pip…
+
+| Dices o escribes | Hace |
+| --- | --- |
+| «¿qué proyectos tengo en Programacion?», «¿qué hay en KomiNote?», «¿qué dice el README de prpyecto IA?» | Lista o lee la carpeta; entiende nombres aproximados |
+| «ejecuta git status en prpyecto IA», «haz dotnet build en mi proyecto», «¿qué versión de node tengo?» | **Ejecuta el comando**: SIEMPRE te muestra el comando exacto y la carpeta y pide permiso |
+| «ejecuta npm install en … » (tarda) | Espera hasta 60 s (o lo que digas, máx. 5 min). Si tarda más, **sigue en segundo plano** y te avisa al terminar |
+| «¿cómo van las tareas?», «¿cómo va la tarea 2?», «detén la tarea» | Estado, última salida o detenerla (con los procesos que abrió, p. ej. un servidor) |
+| «vigila Descargas y avísame cuando llegue un PDF» | **Vigilancia de carpeta**: avisa de cada archivo nuevo (con patrón opcional) |
+| «ejecuta git fetch en prpyecto IA cada 30 minutos y avísame si falla» | **Comando repetido**: pide permiso una vez al crearlo; avisa siempre, solo si falla o solo si cambia el resultado |
+| «¿qué vigilas?», «quita la vigilancia 1», «quita todas las vigilancias» | Ver o quitar vigilancias |
+
+- **Permiso siempre:** `ejecutar_comando` y `repetir_comando` preguntan aunque `CONFIRM_ACTIONS=false`. Sin una interfaz que pueda preguntar, no se ejecuta nada.
+- **Por voz:** las órdenes de comando («ejecuta git status…») van al agente, que pregunta en voz alta; las de estado («¿cómo van las tareas?», «¿qué vigilas?») responden al momento.
+- **Dónde queda todo:** la salida de cada tarea en `data/tareas/`, las vigilancias en `data/vigilancias.json` (siguen tras reiniciar; las revisa el mismo programador que los recordatorios, cada 15 s).
+- **Límites:** solo se vigilan carpetas permitidas. Las tareas en curso se pierden si JotaPe se cierra (los comandos repetidos vuelven a lanzarse a su hora).
 
 ## Memoria
 
@@ -219,6 +240,7 @@ El log está en `logs/agente.log`: cada mensaje, cada herramienta usada con sus 
 ## Seguridad
 
 - **Carpetas permitidas:** solo se crea, modifica, mueve o borra dentro de `ALLOWED_DIRS` (`.env`). Las carpetas del sistema, `AppData` y `.ssh` siempre están bloqueadas.
+- **Comandos:** cualquier comando, pero siempre mostrando el comando exacto y la carpeta y pidiendo permiso (incluso con `CONFIRM_ACTIONS=false`).
 - **Confirmación:** antes de borrar, sobrescribir, mover, hacer peticiones POST/PUT/DELETE, tocar GitHub o generar imágenes de pago, el agente pregunta (`s/n` en consola, diálogo en la ventana). Se desactiva con `CONFIRM_ACTIONS=false`.
 - **Papelera:** `delete_file` manda a la Papelera de reciclaje; nada se borra para siempre.
 - **Secretos:** no lee ni busca dentro de `.env`, claves SSH, `.pem`/`.key` ni credenciales.

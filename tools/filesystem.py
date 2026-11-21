@@ -23,6 +23,25 @@ def counted(items: List[str], nombre: str) -> Dict[str, Any]:
     return {"total": len(items), nombre: items}
 
 
+def locate(path: str) -> str:
+    """Para leer: si la ruta no existe, prueba su primera parte como nombre aproximado de carpeta.
+
+    «prpyecto IA/README.md» o «Programacion» -> la ruta completa (core.desktop.find_folder).
+    """
+    ruta = resolve(path)
+    original = Path(str(path).strip())
+    if ruta.exists() or original.is_absolute() or not str(path).strip() or str(path).strip() in (".", ".."):
+        return str(ruta)
+    from core.desktop import find_folder
+
+    partes = original.parts
+    for i in range(len(partes), 0, -1):
+        base = find_folder(str(Path(*partes[:i])))
+        if base is not None and (base.joinpath(*partes[i:])).exists():
+            return str(base.joinpath(*partes[i:]))
+    return str(ruta)
+
+
 # ------------------------------------------------- reglas de confirmación
 def _confirm_write(args: Dict[str, Any]) -> Optional[str]:
     ruta = resolve(args.get("path", ""))
@@ -60,7 +79,7 @@ def read_file(path: str, offset: int = 0, limit: Optional[int] = None) -> str:
         offset: Número de líneas a saltar desde el inicio.
         limit: Máximo de líneas a devolver; vacío para todas.
     """
-    full_path = ensure_readable(path)
+    full_path = ensure_readable(locate(path))
     if not full_path.exists():
         raise FileNotFoundError(f"File not found: {path}")
     if not full_path.is_file():
@@ -79,13 +98,13 @@ def read_file(path: str, offset: int = 0, limit: Optional[int] = None) -> str:
 
 @tool
 def list_files(path: str = ".", recursive: bool = False) -> Dict[str, Any]:
-    """Lista los archivos de una carpeta.
+    """Lista lo que hay en una carpeta: sus subcarpetas (p. ej. los proyectos) y sus archivos.
 
     Args:
-        path: Carpeta a listar.
-        recursive: true para incluir subcarpetas.
+        path: Carpeta a listar: ruta o nombre aproximado ('Programacion', 'prpyecto IA').
+        recursive: true para incluir los archivos de las subcarpetas.
     """
-    full_path = resolve(path)
+    full_path = resolve(locate(path))
     if not full_path.exists():
         raise FileNotFoundError(f"Directory not found: {path}")
     if not full_path.is_dir():
@@ -98,9 +117,12 @@ def list_files(path: str = ".", recursive: bool = False) -> Dict[str, Any]:
             for f in filenames:
                 files.append(str(Path(root).relative_to(full_path) / f))
     else:
-        for f in full_path.iterdir():
-            if f.is_file():
-                files.append(f.name)
+        carpetas = sorted(f.name for f in full_path.iterdir()
+                          if f.is_dir() and f.name not in SKIP_DIRS and not f.name.startswith((".", "$")))
+        files = [f.name for f in full_path.iterdir() if f.is_file()]
+        if carpetas:
+            return {"carpeta": str(full_path), "total_carpetas": len(carpetas), "carpetas": carpetas,
+                    **counted(sorted(files), "archivos")}
     return counted(sorted(files), "archivos")
 
 
@@ -112,7 +134,7 @@ def glob_files(pattern: str, root: str = ".") -> Dict[str, Any]:
         pattern: Patrón glob, por ejemplo '*.py' o 'test_*.txt'.
         root: Carpeta donde buscar.
     """
-    full_root = resolve(root)
+    full_root = resolve(locate(root))
     matches = []
     for path in full_root.rglob(pattern):
         if path.is_file() and not SKIP_DIRS.intersection(path.parts):
@@ -129,7 +151,7 @@ def grep_files(pattern: str, path: str = ".", include: Optional[str] = None) -> 
         path: Carpeta donde buscar.
         include: Filtro de nombre de archivo, por ejemplo '*.py'.
     """
-    full_path = resolve(path)
+    full_path = resolve(locate(path))
     results: List[str] = []
     regex = re.compile(pattern)
 

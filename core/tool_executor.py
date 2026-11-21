@@ -173,9 +173,12 @@ class ToolExecutor:
             return None, None, None
         return tool["function"], tool.get("parameters"), tool.get("confirm")
 
+    def _tool_meta(self, tool_name: str) -> Dict[str, Any]:
+        return self.registry.get_tool(tool_name) or {}
+
     async def _autorizar(self, tool_name: str, confirm: Optional[Callable], args: Dict[str, Any]) -> Optional[str]:
         """Devuelve None si se puede ejecutar, o el motivo del rechazo."""
-        if not settings.confirm_actions:
+        if not settings.confirm_actions and not self._tool_meta(tool_name).get("always_confirm"):
             return None
         try:
             descripcion = confirm(args) if confirm is not None else None
@@ -207,7 +210,7 @@ class ToolExecutor:
         tool_call_id: str,
         timeout: Optional[int] = None,
     ) -> Dict[str, Any]:
-        effective_timeout = timeout or settings.tool_timeout
+        effective_timeout = timeout or self._tool_meta(tool_name).get("timeout") or settings.tool_timeout
         func, parameters, confirm = self._resolver(tool_name)
 
         if func is None:

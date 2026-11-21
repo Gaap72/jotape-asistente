@@ -44,10 +44,10 @@ def abrir_en_aplicacion(carpeta: str, aplicacion: str) -> str:
 
 @tool
 def listar_aplicaciones(filtro: str = "") -> List[str]:
-    """Lista las aplicaciones que se pueden abrir, o las que se parecen al filtro.
+    """Lista los programas instalados que se pueden abrir (úsala para «¿qué programas tengo?»), o los que se parecen al filtro.
 
     Args:
-        filtro: Parte del nombre a buscar; vacío para ver todas.
+        filtro: Parte del nombre del programa ('code', 'visual', 'python'); vacío para ver todos.
     """
     if filtro:
         return [f"{nombre} (coincidencia {puntos:.0%})" for nombre, puntos in desktop.find_apps(filtro, limit=10)]

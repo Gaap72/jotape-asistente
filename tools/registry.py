@@ -52,7 +52,8 @@ class ToolRegistry:
     def __init__(self):
         self._tools: Dict[str, Dict[str, Any]] = {}
 
-    def register(self, func: Callable, confirm: Optional[ConfirmFn] = None) -> Callable:
+    def register(self, func: Callable, confirm: Optional[ConfirmFn] = None, timeout: Optional[int] = None,
+                 always_confirm: bool = False) -> Callable:
         """
         Registra una función como herramienta. 'confirm' recibe los argumentos y
         devuelve una descripción de la acción si hay que pedir permiso al usuario,
@@ -91,6 +92,10 @@ class ToolRegistry:
             },
             "function": func,
             "confirm": confirm,
+            # Segundos máximos de ejecución (None = TOOL_TIMEOUT) y si pide permiso aunque
+            # CONFIRM_ACTIONS=false (p. ej. ejecutar comandos: así lo decidió el usuario).
+            "timeout": timeout,
+            "always_confirm": always_confirm,
         }
         return func
 
@@ -129,7 +134,7 @@ class ToolRegistry:
 
     def get_all_tools(self) -> List[Dict[str, Any]]:
         return [
-            {k: v for k, v in tool.items() if k not in ("function", "confirm")}
+            {k: v for k, v in tool.items() if k not in ("function", "confirm", "timeout", "always_confirm")}
             for tool in self._tools.values()
         ]
 
@@ -178,11 +183,12 @@ class ToolRegistry:
         ]
 
 
-def tool(func: Optional[Callable] = None, *, confirm: Optional[ConfirmFn] = None) -> Callable:
-    """Decorador: '@tool' o '@tool(confirm=funcion)'."""
+def tool(func: Optional[Callable] = None, *, confirm: Optional[ConfirmFn] = None, timeout: Optional[int] = None,
+         always_confirm: bool = False) -> Callable:
+    """Decorador: '@tool' o '@tool(confirm=funcion, timeout=segundos, always_confirm=True)'."""
 
     def decorar(f: Callable) -> Callable:
-        return get_global_registry().register(f, confirm=confirm)
+        return get_global_registry().register(f, confirm=confirm, timeout=timeout, always_confirm=always_confirm)
 
     return decorar(func) if func is not None else decorar
 

@@ -8,17 +8,18 @@ from tools.registry import tool
 
 @tool
 def crear_recordatorio(cuando: str, texto: str) -> str:
-    """Crea un recordatorio con fecha y hora; avisa aunque se reinicie el equipo. Úsala para «recuérdame…».
+    """Crea un recordatorio (una vez o que se repite); avisa aunque se reinicie el equipo. Úsala para «recuérdame…».
 
     Args:
-        cuando: Cuándo, en español natural: 'mañana a las 8', 'el viernes a las 3 de la tarde', 'en 2 horas', 'el 25 de diciembre'.
+        cuando: Cuándo, en español natural: 'mañana a las 8', 'el viernes a las 3 de la tarde', 'en 2 horas', 'el 25 de diciembre'; o que se repite: 'cada día a las 8', 'cada lunes a las 9', 'de lunes a viernes a las 7', 'cada 2 horas'.
         texto: Qué hay que recordar, p. ej. 'entregar la tarea'.
     """
-    momento = reminders.parse_when(cuando)
-    if momento is None:
+    analisis = reminders.parse_reminder(cuando)
+    if analisis is None:
         raise ValueError(f"No entendí la fecha «{cuando}». Pide al usuario el día y la hora.")
-    r = reminders.add_reminder(momento.momento, texto)
-    return f"Recordatorio {r.id} creado para {reminders.speak_when(r.momento)}: {r.texto}"
+    momento, repetir = analisis
+    r = reminders.add_reminder(momento.momento, texto, repetir)
+    return f"Recordatorio {r.id} creado para {r.descripcion()}: {r.texto}"
 
 
 @tool
@@ -26,7 +27,7 @@ def ver_recordatorios() -> Dict[str, Any]:
     """Lista los recordatorios pendientes con su fecha."""
     pendientes = reminders.pending()
     return {"total": len(pendientes),
-            "recordatorios": [f"[{r.id}] {reminders.speak_when(r.momento)}: {r.texto}" for r in pendientes]}
+            "recordatorios": [f"[{r.id}] {r.descripcion()}: {r.texto}" for r in pendientes]}
 
 
 @tool

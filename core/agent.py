@@ -15,6 +15,7 @@ import json
 import logging
 import re
 from datetime import datetime
+from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
 from openai import AsyncOpenAI
@@ -68,6 +69,17 @@ def now_line(ahora: Optional[datetime] = None) -> str:
             f"de {ahora.year}, {ahora:%H:%M}.")
 
 
+def folders_line() -> str:
+    """Dónde están las carpetas del usuario (si no, el modelo lista la carpeta actual)."""
+    rutas = [Path(d).expanduser() for d in settings.allowed_dirs]
+    if not rutas:
+        return ""
+    lista = "; ".join(f"{r.name} = {r}" for r in rutas)
+    return (f"Carpetas del usuario: {lista}. Sus proyectos están dentro de esas carpetas (sobre todo "
+            "Programacion): para verlos usa list_files con esa ruta. Para usar sus programas (git, dotnet, npm, "
+            "python…) usa ejecutar_comando, que siempre pide permiso.")
+
+
 def label_external(tool_name: str, result: Dict[str, Any]) -> Dict[str, Any]:
     if tool_name in EXTERNAL_CONTENT_TOOLS and "result" in result:
         return {"aviso": EXTERNAL_CONTENT_NOTICE, **result}
@@ -88,6 +100,15 @@ OPTIONAL_TOOL_GROUPS: Dict[str, re.Pattern[str]] = {
     "tools.reminders": re.compile(r"recu[eé]rdame|recordatorio|av[ií]same (el|ma[nñ]ana|hoy|a las)", re.IGNORECASE),
     "tools.timers": re.compile(r"temporizador|av[ií]same en|alarma|cron[oó]metro|cuenta atr[aá]s|cu[aá]nto falta", re.IGNORECASE),
     "tools.routines": re.compile(r"rutina|sube los cambios|compila|commit|\bpush\b|tests?\b|repositorio", re.IGNORECASE),
+    "tools.commands": re.compile(
+        r"comando|ejecut|\bcorre\b|terminal|consola|\bcmd\b|powershell|\bgit\b|npm|node|dotnet|\bpip\b|python|pytest"
+        r"|compila|build|instala|servidor|\btareas?\b|det[eé]n|c[oó]mo va|status|estado del",
+        re.IGNORECASE,
+    ),
+    "tools.watchers": re.compile(
+        r"vigil|pendiente de|archivos? nuevos?|av[ií]same (cuando|si)|cada \d+|cada (hora|media|minuto|d[ií]a)|rep[ie]t",
+        re.IGNORECASE,
+    ),
     "tools.desktop": re.compile(
         r"\babr[eai]|abrir|inicia|lanza|ejecuta|aplicaci|programa|escrib|teclea|dicta|pega|ventana|pantalla"
         r"|minimiz|maximiz|cierra|atajo|tecla|volumen|canci[oó]n|captura|\bves\b|\bmira\b",
@@ -106,6 +127,10 @@ REMEMBER_RE = re.compile(
 )
 REMINDER_RE = re.compile(
     r"^(?:oye[, ]+)?(?:por favor[, ]+)?(?:recu[eé]rdame|pon(?:me)? un recordatorio|crea un recordatorio)\b",
+    re.IGNORECASE,
+)
+WATCHES_CLEAR_RE = re.compile(
+    r"^(?:oye[, ]+)?(?:por favor[, ]+)?(?:quita|borra|elimina|cancela|det[eé]n|desactiva)(?:me)? todas (?:las |mis )?vigilancias\b",
     re.IGNORECASE,
 )
 # Notas: «anota…», «toma nota de…», «apunta…», «nueva nota:…» (la memoria es «recuerda que…»).
@@ -170,6 +195,7 @@ class Agent:
         partes = [
             self.base_prompt,
             now_line(),
+            folders_line(),
             get_memory().prompt_block(),
             self._nota_turno,
             self.load_report.consolidated_docs,
@@ -337,7 +363,8 @@ class Agent:
         if REMINDER_RE.match(user_input.strip()):
             from core import reminders
 
-            cuando = reminders.parse_when(user_input)
+            analisis = reminders.parse_reminder(user_input)
+            cuando = analisis[0] if analisis else None
             if cuando is not None and reminders.extract_what(user_input, cuando):
                 async for evento in self._forced_tool_call(
                     "crear_recordatorio", {"cuando": user_input, "texto": reminders.extract_what(user_input, cuando)}
@@ -347,6 +374,11 @@ class Agent:
         nota = NOTE_RE.match(user_input.strip())
         if nota and len(nota.group("nota").split()) >= 2:
             async for evento in self._forced_tool_call("anotar", {"texto": nota.group("nota").strip()}):
+                yield evento
+
+        # «Quita todas las vigilancias»: en la prueba real el modelo dijo «eliminadas» sin hacerlo.
+        if WATCHES_CLEAR_RE.match(user_input.strip()):
+            async for evento in self._forced_tool_call("quitar_vigilancia", {"id": 0}):
                 yield evento
 
         dato = REMEMBER_RE.match(user_input.strip())
