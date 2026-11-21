@@ -17,19 +17,22 @@ venv\Scripts\python descargar_modelos.py   # voz: Whisper small + base y voz Pip
 ## Uso
 
 ```bash
-venv\Scripts\pythonw JotaPe.pyw        # segundo plano, por voz (sin ventana)
-venv\Scripts\python main.py --web      # interfaz web en el navegador
-venv\Scripts\python main.py            # consola
-venv\Scripts\python main.py --gui      # ventana Tkinter
+venv\Scripts\pythonw JotaPe.pyw          # segundo plano, por voz (sin ventana)
+venv\Scripts\python main.py --web        # interfaz web en el navegador
+venv\Scripts\python main.py              # consola
+venv\Scripts\python main.py --voz        # consola en manos libres
+venv\Scripts\python main.py --diagnostico
 ```
 
-Comandos en consola: `/tools`, `/docs`, `/reload`, `/clear`, `/ayuda`, `/salir`. `Ctrl+C` cancela el turno en curso.
+En la consola, `/ayuda` lista todos los comandos: `/voz`, `/escuchar`, `/historial`, `/abrir`, `/memoria`, `/olvidar`, `/vocabulario`, `/clear`, `/tools`, `/docs` y `/reload`. `Ctrl+C` cancela el turno en curso. La antigua ventana Tkinter se retiró porque la interfaz web hace lo mismo y más; `--gui` abre la web.
 
 ## Estructura
 
 | Ruta | Qué hace |
 | --- | --- |
-| `core/agent.py` | Agente único (consola y GUI): ciclo modelo → herramientas → respuesta |
+| `main.py` | Arranque: prepara el entorno y elige el modo (consola, web, segundo plano, diagnóstico) |
+| `cli/` | Consola: `console.py` (bucle), `commands.py` (tabla única de comandos), `output.py`, `voice.py` |
+| `core/agent.py` | Agente único (consola, web y segundo plano): ciclo modelo → herramientas → respuesta |
 | `core/tool_executor.py` | Ejecuta herramientas y convierte los argumentos al tipo de su esquema |
 | `core/context_manager.py` | Historial; resume los turnos antiguos al acercarse al límite |
 | `tools/` | Herramientas integradas, registradas con `@tool` |
@@ -98,7 +101,7 @@ El agente recuerda lo que le pidas entre sesiones («recuerda que mis proyectos 
 
 - Herramientas del modelo: `recordar`, `buscar_memoria` y `olvidar` (este último pide confirmación).
 - Consola: `/memoria` lista los recuerdos, `/memoria texto` busca y `/olvidar N` borra el número N.
-- Ventana: menú **Memoria**, para ver y borrar recuerdos.
+- Web: pestaña **Memoria** del lateral, para ver y olvidar recuerdos.
 - Si un dato ya existe, se actualiza en vez de duplicarse. En el prompt caben unos 2000 caracteres de recuerdos (los más recientes); el resto se encuentra con `buscar_memoria`.
 
 ## Historial de chats
@@ -106,7 +109,7 @@ El agente recuerda lo que le pidas entre sesiones («recuerda que mis proyectos 
 Cada conversación se guarda sola en `data/chats/` (un archivo por chat) tras cada turno, también si hubo un error o la cancelaste. `HISTORY_ENABLED=false` lo desactiva.
 
 - Consola: `/historial` lista los últimos chats, `/historial texto` busca en todos, `/abrir <id>` reabre uno para continuarlo y `/clear` empieza uno nuevo.
-- Ventana: menú **Historial**, con buscador; doble clic para abrir y continuar, o botón para borrar.
+- Web: pestaña **Historial** del lateral, con buscador; clic para abrir y continuar, ✕ para borrar.
 - **Preguntas sobre chats pasados** («¿qué te pregunté antes sobre git?», «¿qué me recomendaste la otra vez?»): el agente busca él mismo en el historial y pone lo encontrado en el prompt de ese turno. Lo hace así porque llama3.1 tendía a contradecir el resultado de la herramienta `buscar_historial`. La herramienta sigue disponible para búsquedas explícitas.
 
 ## Voz
@@ -119,7 +122,7 @@ venv\Scripts\python main.py --voz     # arranca en modo manos libres
 
 - **Manos libres:** di «**JotaPe**, …» y tu petición («JotaPe, ¿cuántos archivos hay en Descargas?»). Si solo dices «JotaPe», responde «¿Sí?» y escucha. «JotaPe, deja de escuchar» (o `Ctrl+C`) vuelve al teclado.
 - **Consola:** `/voz` dicta una frase; `/escuchar` activa el modo manos libres.
-- **Ventana:** botón **🎤 Hablar** (una frase) y casilla **👂 «JotaPe»** (manos libres).
+- **Web:** botón **🎤** (una frase) y casilla **🔊 Voz**. Para manos libres con «JotaPe», el segundo plano o `--voz`.
 - Las respuestas a órdenes habladas se leen en voz alta, sin el código ni los enlaces («te dejo el código en pantalla»). Solo se leen las primeras `VOICE_MAX_CHARS`.
 - **Permisos por voz:** en manos libres, las acciones de riesgo se confirman hablando. Solo un «sí» claro autoriza; cualquier duda cuenta como «no».
 - Al empezar, mide el ruido ambiente durante medio segundo (mejor en silencio). Mientras el agente trabaja o habla, no escucha, para no oírse a sí mismo.
@@ -199,7 +202,11 @@ venv\Scripts\python -m pip install -r requirements-dev.txt
 venv\Scripts\python -m pytest
 ```
 
-Los tests no necesitan Ollama ni internet (el modelo se simula). El log está en `logs/agente.log`: cada mensaje, cada herramienta usada con sus argumentos, duración y resultado, y los errores con traceback. `LOG_LEVEL=DEBUG` en `.env` para más detalle.
+Los tests no necesitan Ollama, GPU, micrófono, modelos ni tus datos: el modelo y la voz se simulan. Se probó en una copia limpia sin `.env`, `models/` ni `data/`, con Ollama inalcanzable y la GPU oculta.
+
+**En GitHub** (`.github/workflows/tests.yml`) los tests se ejecutan solos en un Windows limpio al subir a `main`, o a mano desde la pestaña *Actions → Tests → Run workflow*. En repositorios privados, GitHub da 2000 minutos gratis al mes y Windows cuenta doble, por eso no se ejecutan en cada rama.
+
+El log está en `logs/agente.log`: cada mensaje, cada herramienta usada con sus argumentos, duración y resultado, y los errores con traceback. `LOG_LEVEL=DEBUG` en `.env` da más detalle.
 
 ## Velocidad
 

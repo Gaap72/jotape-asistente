@@ -1,0 +1,42 @@
+# Ejecuta los tests de JotaPe en un Windows limpio de GitHub.
+# Repositorio privado: GitHub da 2000 minutos gratis al mes y Windows cuenta doble, por eso
+# solo se ejecuta al subir a main o a mano (pestaña Actions > Tests > Run workflow).
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONIOENCODING: utf-8
+      CONFIRM_ACTIONS: "true"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: "Tests (sin Ollama, micrófono ni modelos; todo simulado)"
+        run: python -m pytest -p no:cacheprovider

@@ -253,7 +253,19 @@ def test_sin_seleccion_lo_avisa(monkeypatch):
 
 
 # ----------------------------------------------------------------- pantalla (OCR)
-@pytest.mark.skipif(shutil.which("powershell") is None, reason="OCR de Windows solo en Windows")
+def _ocr_en_espanol() -> bool:
+    if shutil.which("powershell") is None:
+        return False
+    from core.diagnostics import check_ocr
+
+    try:
+        return check_ocr().ok
+    except Exception:
+        return False
+
+
+# En GitHub Actions el Windows puede no traer el OCR en español: entonces se salta.
+@pytest.mark.skipif(not _ocr_en_espanol(), reason="Este Windows no tiene el OCR en español")
 def test_ocr_de_windows_lee_texto_con_acentos():
     from PIL import Image, ImageDraw, ImageFont
 
