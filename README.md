@@ -197,7 +197,7 @@ Queda escuchando sin ventana, con un icono verde «JP» junto al reloj (clic: pa
 
 | Dices | Hace |
 | --- | --- |
-| «JotaPe, abre Chrome» | Abre la aplicación (accesos del Escritorio y del menú Inicio, nombre aproximado: «antigraviti» → Antigravity) |
+| «JotaPe, abre Chrome», «abre teams», «ábreme el correo», «la tienda de microsoft» | Abre la aplicación. Conoce **todas** las del menú Inicio, también las de la Microsoft Store sin acceso directo (Teams, Outlook, Fotos, WhatsApp…), y los programas registrados en Windows. Entiende nombres aproximados («antigraviti»), sinónimos («correo» → Outlook, «tienda» → Microsoft Store) y frases de varias palabras. Si la app se acaba de instalar, vuelve a leer la lista; si no está seguro de cuál es, **pregunta** en vez de abrir otra |
 | «JP, abre la carpeta Proyectos IA» | Abre la carpeta en el Explorador (busca en tus carpetas permitidas) |
 | «abre prpyecto IA en Antigravity», «abre KomiNote con Visual Studio Code» | Abre la carpeta o proyecto **con esa aplicación** (lee el programa real del acceso directo; con VS Code usa el comando `code`) |
 | «JotaPe, abre Antigravity y escribe lo siguiente…» | Abre la app, espera su ventana y **escribe todo lo que dictes** |

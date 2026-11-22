@@ -18,7 +18,7 @@ import shutil
 import time
 import unicodedata
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +26,7 @@ SHORTCUT_SUFFIXES = (".lnk", ".url", ".appref-ms")
 # Accesos que no son aplicaciones que alguien quiera abrir por voz.
 SKIP_WORDS = ("uninstall", "desinstalar", "readme", "léeme", "leeme", "help", "ayuda", "license", "website", "manual")
 MATCH_CUTOFF: float = 0.55
+OPEN_MIN_SCORE: float = 0.8  # por debajo, no se abre nada: se pregunta cuál
 INDEX_TTL_SECONDS: float = 300.0
 PASTE_RESTORE_DELAY: float = 0.4
 TERMINAL_HINTS = ("powershell", "símbolo del sistema", "simbolo del sistema", "command prompt", "cmd.exe",
@@ -45,7 +46,7 @@ BUILTIN_APPS: Dict[str, str] = {
 BUILTIN_ALIASES: Dict[str, str] = {"notepad": "Bloc de notas", "notas": "Bloc de notas", "explorador": "Explorador de archivos",
                                    "archivos": "Explorador de archivos", "ajustes": "Configuración", "cmd": "Símbolo del sistema"}
 
-_index_cache: Tuple[float, Dict[str, Path]] = (0.0, {})
+_index_cache: Tuple[float, Dict[str, Union[Path, str]]] = (0.0, {})
 
 
 def _norm(texto: str) -> str:
@@ -66,56 +67,181 @@ def _shortcut_dirs() -> List[Path]:
     return [d for d in candidatos if d.is_dir()]
 
 
-def app_index(refresh: bool = False) -> Dict[str, Path]:
-    """{nombre visible: ruta del acceso directo}. Se cachea unos minutos."""
+STORE_PREFIX: str = "shell:AppsFolder\\"
+
+
+def _clean_name(nombre: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[™®©]", "", nombre)).strip()
+
+
+def _start_apps() -> Dict[str, str]:
+    """{nombre: AppID} de TODAS las apps del menú Inicio, también las de la Microsoft Store (Teams, Outlook,
+    Fotos, WhatsApp…), que no tienen acceso directo .lnk. Medido: faltaban 56 de 152, entre ellas Teams."""
+    import json
+    import subprocess
+
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress"],
+            capture_output=True, timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        datos = json.loads(r.stdout.decode("utf-8", errors="replace") or "[]")
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        logger.info("No se pudo leer la lista de apps del menú Inicio: %s", exc)
+        return {}
+    if isinstance(datos, dict):
+        datos = [datos]
+    return {_clean_name(a.get("Name") or ""): str(a.get("AppID") or "") for a in datos if a.get("Name") and a.get("AppID")}
+
+
+def _registered_apps() -> Dict[str, str]:
+    """Programas registrados en Windows (App Paths: «chrome», «excel», «code»…) aunque no estén en el menú."""
+    try:
+        import winreg
+    except ImportError:
+        return {}
+    apps: Dict[str, str] = {}
+    for raiz in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            clave = winreg.OpenKey(raiz, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths")
+        except OSError:
+            continue
+        with clave:
+            for i in range(winreg.QueryInfoKey(clave)[0]):
+                try:
+                    exe = winreg.EnumKey(clave, i)
+                    with winreg.OpenKey(clave, exe) as sub:
+                        ruta = str(winreg.QueryValue(sub, None) or "").strip('"')
+                except OSError:
+                    continue
+                if ruta.lower().endswith(".exe") and Path(ruta).exists():
+                    apps.setdefault(Path(exe).stem, ruta)
+    return apps
+
+
+def app_index(refresh: bool = False) -> Dict[str, Union[Path, str]]:
+    """{nombre visible: acceso directo, AppID de la Store («shell:AppsFolder\\…», texto) o programa}. Se cachea unos minutos.
+
+    Orden de preferencia: accesos del Escritorio y del menú Inicio, apps del menú Inicio sin acceso
+    (Store y sistema), integradas de Windows y, por último, programas registrados (App Paths)."""
     global _index_cache
     momento, indice = _index_cache
     if indice and not refresh and time.monotonic() - momento < INDEX_TTL_SECONDS:
         return indice
-    nuevo: Dict[str, Path] = {}
+    nuevo: Dict[str, Union[Path, str]] = {}
     for carpeta in _shortcut_dirs():
         for ruta in carpeta.rglob("*"):
             if ruta.suffix.lower() not in SHORTCUT_SUFFIXES:
                 continue
-            nombre = re.sub(r"[™®©]", "", ruta.stem).strip()
+            nombre = _clean_name(ruta.stem)
             if any(p in nombre.lower() for p in SKIP_WORDS):
                 continue
             nuevo.setdefault(nombre, ruta)  # el primero encontrado (Escritorio) gana
+    vistos = {_norm(n) for n in nuevo}
+    for nombre, app_id in _start_apps().items():
+        if _norm(nombre) not in vistos and not any(p in nombre.lower() for p in SKIP_WORDS):
+            nuevo[nombre] = STORE_PREFIX + app_id  # texto tal cual: Path alteraría el AppID
+            vistos.add(_norm(nombre))
     for nombre, comando in BUILTIN_APPS.items():
         nuevo.setdefault(nombre, Path(comando))
+    # Programas registrados: solo los que no están ya con su nombre de verdad («chrome» ya es «Google Chrome»,
+    # «ms-teams» ya es «Microsoft Teams»): si no, el nombre técnico ganaría al que conoce la persona.
+    palabras = {p for n in vistos for p in n.split() if len(p) >= 4}
+    for nombre, exe in _registered_apps().items():
+        n = _norm(nombre)
+        if n not in vistos and not any(p in palabras for p in n.split() if len(p) >= 4):
+            nuevo.setdefault(nombre, Path(exe))
     _index_cache = (time.monotonic(), nuevo)
     return nuevo
 
 
-def find_apps(consulta: str, limit: int = 5) -> List[Tuple[str, float]]:
-    """Aplicaciones que mejor coinciden con la consulta, con su puntuación (0-1)."""
+# Nombres con que la gente pide una app que en Windows se llama de otra forma (o en otro idioma).
+APP_SYNONYMS: Dict[str, Tuple[str, ...]] = {
+    "correo": ("outlook", "mail"), "email": ("outlook", "mail"), "mail": ("outlook",),
+    "tienda": ("microsoft store",), "store": ("microsoft store",), "calendario": ("calendar", "outlook"),
+    "reloj": ("clock", "alarmas"), "alarma": ("reloj", "clock"), "fotos": ("photos",), "camara": ("camera",),
+    "recortes": ("herramienta recortes", "snipping tool"), "captura": ("herramienta recortes", "snipping tool"),
+    "configuracion": ("settings", "configuracion"), "ajustes": ("settings",), "word": ("winword",),
+    "navegador": ("google chrome", "microsoft edge", "firefox", "opera", "brave"), "internet": ("google chrome", "microsoft edge"),
+    "teams": ("microsoft teams",), "whats": ("whatsapp",), "vscode": ("visual studio code", "code"), "vs code": ("visual studio code", "code"),
+    "visual": ("visual studio code",), "musica": ("spotify", "reproductor multimedia"), "notas": ("bloc de notas", "notas rapidas"),
+    "terminal": ("terminal", "windows terminal", "powershell"), "consola": ("terminal", "simbolo del sistema", "powershell"),
+}
+
+
+# Palabras sueltas en español -> como suelen aparecer en los nombres de las apps (para frases de varias palabras:
+# «la tienda de microsoft» -> «Microsoft Store»).
+WORD_SYNONYMS: Dict[str, Tuple[str, ...]] = {
+    "tienda": ("store",), "correo": ("mail", "outlook"), "fotos": ("photos",), "camara": ("camera",), "reloj": ("clock",),
+    "configuracion": ("settings",), "ajustes": ("settings",), "calendario": ("calendar",), "notas": ("notes", "notepad"),
+    "recortes": ("snipping",), "grabadora": ("recorder",), "seguridad": ("security",), "mapas": ("maps",),
+    "tiempo": ("weather",), "noticias": ("news",), "juegos": ("games",), "terminal": ("terminal",), "codigo": ("code",),
+}
+GENERIC_WORDS = frozenset({"windows", "microsoft"})
+QUERY_STOPWORDS = frozenset({"de", "del", "la", "el", "los", "las", "mi", "app", "aplicacion", "programa", "en", "para", "a"})
+
+
+def _words_score(q: str, n: str) -> float:
+    """Todas las palabras de la consulta (o un sinónimo suyo) aparecen en el nombre: «tienda de microsoft» ~ «Microsoft Store»."""
+    if len(q.split()) < 2:
+        return 0.0  # una sola palabra ya la cubren las otras comparaciones
+    nombre = n.split()
+    # «windows»/«microsoft» sobran si el nombre no los lleva («configuración de windows» = «Configuración»).
+    consulta = [w for w in q.split() if w not in QUERY_STOPWORDS and (w not in GENERIC_WORDS or w in nombre)]
+    if not consulta or not nombre:
+        return 0.0
+    mejores = []
+    for w in consulta:
+        variantes = (w, *WORD_SYNONYMS.get(w, ()))
+        mejores.append(max(difflib.SequenceMatcher(None, v, p).ratio() for v in variantes for p in nombre))
+    if min(mejores) < 0.8:
+        return 0.0
+    return 0.9 + 0.05 * (sum(mejores) / len(mejores) - 0.8) / 0.2  # 0,90-0,95
+
+
+def _score(q: str, n: str) -> float:
+    if q == n:
+        return 1.0
+    palabras = n.split()
+    if n.startswith(q) or q in palabras:
+        return 0.95
+    if q in n:
+        return 0.9
+    # Parecido con el nombre completo, sin espacios, palabra a palabra o con CUALQUIERA de sus palabras
+    # («tims» ~ «Microsoft Teams»).
+    return max(
+        _words_score(q, n),
+        difflib.SequenceMatcher(None, q, n).ratio(),
+        difflib.SequenceMatcher(None, q.replace(" ", ""), n.replace(" ", "")).ratio(),
+        *(difflib.SequenceMatcher(None, q, p).ratio() * (1.0 if i == 0 else 0.97) for i, p in enumerate(palabras) if len(p) >= 3),
+    )
+
+
+def find_apps(consulta: str, limit: int = 5, _reintento: bool = False) -> List[Tuple[str, float]]:
+    """Aplicaciones que mejor coinciden con la consulta, con su puntuación (0-1).
+
+    Prueba también sinónimos («correo» -> Outlook) y, si no hay ninguna buena, vuelve a leer la lista de
+    apps una vez (por si se acaba de instalar)."""
     q = _norm(consulta)
     if not q:
         return []
     alias = {_norm(k): v for k, v in BUILTIN_ALIASES.items()}
     if q in alias:
         return [(alias[q], 1.0)]
+    consultas = [q, *(_norm(s) for s in APP_SYNONYMS.get(q, ()))]
     resultados = []
     for nombre in app_index():
         n = _norm(nombre)
         if not n:
             continue
-        if q == n:
-            puntos = 1.0
-        elif n.startswith(q) or q in n.split():
-            puntos = 0.95
-        elif q in n:
-            puntos = 0.9
-        else:
-            # Parecido de la consulta con el nombre completo o con su primera palabra («antigraviti»).
-            puntos = max(
-                difflib.SequenceMatcher(None, q, n).ratio(),
-                difflib.SequenceMatcher(None, q, n.split()[0]).ratio(),
-                difflib.SequenceMatcher(None, q.replace(" ", ""), n.replace(" ", "")).ratio(),
-            )
+        # Un sinónimo cuenta casi como el nombre (0,97): si la app se llama igual que lo pedido, gana ella.
+        puntos = max(_score(c, n) * (1.0 if i == 0 else 0.97) for i, c in enumerate(consultas))
         if puntos >= MATCH_CUTOFF:
             resultados.append((nombre, round(puntos, 3)))
     resultados.sort(key=lambda r: (-r[1], len(r[0])))
+    if not _reintento and (not resultados or resultados[0][1] < 0.85) and time.monotonic() - _index_cache[0] > 20:
+        app_index(refresh=True)  # quizá se acaba de instalar: se vuelve a leer la lista (una vez)
+        return find_apps(consulta, limit, _reintento=True)
     return resultados[:limit]
 
 
@@ -125,6 +251,11 @@ def open_app(consulta: str) -> str:
     if not coincidencias:
         raise LookupError(f"No encontré ninguna aplicación parecida a '{consulta}'.")
     nombre, puntos = coincidencias[0]
+    if puntos < OPEN_MIN_SCORE:
+        # Mejor preguntar que abrir otra cosa («la tienda de microsoft» abría Microsoft Edge).
+        opciones = ", ".join(n for n, _ in coincidencias[:4])
+        raise LookupError(f"No estoy seguro de qué aplicación es '{consulta}'. ¿Te refieres a alguna de estas: {opciones}? "
+                          "Pregúntale al usuario cuál, sin abrir ninguna.")
     ruta = app_index()[nombre]
     logger.info("Abriendo '%s' (%s, coincidencia %.2f) para '%s'", nombre, ruta, puntos, consulta)
     # Las integradas son comandos ('calc.exe', 'ms-settings:'), no rutas: se pasan tal cual.
@@ -193,7 +324,7 @@ def shortcut_target(ruta: Path) -> Optional[Tuple[str, str]]:
 
     clave = str(ruta)
     if clave not in _targets:
-        if ruta.suffix.lower() != ".lnk":
+        if not clave.lower().endswith(".lnk"):  # apps de la Store, integradas…: no tienen programa al que pasar una carpeta
             return None
         # Con -Command, PowerShell no pasa argumentos extra a $args: la ruta va dentro, con '' escapadas.
         literal = clave.replace("'", "''")

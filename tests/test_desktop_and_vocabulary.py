@@ -136,3 +136,82 @@ def test_buscar_carpetas(monkeypatch, tmp_path):
     assert desktop.find_folder("komi note").name == "KomiNote"
     assert desktop.find_folder("prpyecto IA").name == "prpyecto IA"  # segundo nivel
     assert desktop.find_folder("xyzzy") is None
+
+
+# ------------------------------------------- apps de la Store y nombres parecidos
+@pytest.fixture
+def indice_real(monkeypatch, tmp_path):
+    """El índice de verdad, con un menú Inicio falso: accesos .lnk, apps de la Store y programas registrados."""
+    menu = tmp_path / "menu"
+    menu.mkdir()
+    for n in ("Google Chrome", "Antigravity", "Steam"):
+        (menu / f"{n}.lnk").write_text("x")
+    monkeypatch.setattr(desktop, "_shortcut_dirs", lambda: [menu])
+    monkeypatch.setattr(desktop, "_start_apps", lambda: {
+        "Microsoft Teams": "MSTeams_8wekyb3d8bbwe!MSTeams", "Outlook": "Microsoft.OutlookForWindows_8wekyb3d8bbwe!App",
+        "Microsoft Store": "Microsoft.WindowsStore_8wekyb3d8bbwe!App", "Google Chrome": "Chrome", "Uninstall Node.js": "x"})
+    monkeypatch.setattr(desktop, "_registered_apps", lambda: {"chrome": "C:/x/chrome.exe", "ms-teams": "C:/x/ms-teams.exe",
+                                                                "blender": "C:/x/blender.exe"})
+    monkeypatch.setattr(desktop, "_index_cache", (0.0, {}))
+    return desktop.app_index(refresh=True)
+
+
+def test_incluye_apps_de_la_store_sin_acceso_directo(indice_real):
+    assert indice_real["Microsoft Teams"] == "shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"
+    assert isinstance(indice_real["Google Chrome"], Path)  # el acceso .lnk gana a la entrada del menú
+    assert "Uninstall Node.js" not in indice_real
+    # Programas registrados solo si no están ya con su nombre de verdad.
+    assert "chrome" not in indice_real and "ms-teams" not in indice_real and "blender" in indice_real
+
+
+@pytest.mark.parametrize("consulta, primera", [
+    ("Teams", "Microsoft Teams"), ("teams", "Microsoft Teams"), ("correo", "Outlook"), ("tienda", "Microsoft Store"),
+    ("chrome", "Google Chrome"), ("navegador", "Google Chrome"), ("blender", "blender"),
+])
+def test_nombres_y_sinonimos(indice_real, consulta, primera):
+    assert desktop.find_apps(consulta)[0][0] == primera
+
+
+def test_abre_apps_de_la_store_por_su_appid(indice_real, monkeypatch):
+    lanzados = []
+    monkeypatch.setattr(desktop.os, "startfile", lambda destino: lanzados.append(destino), raising=False)
+    assert desktop.open_app("teams") == "Microsoft Teams"
+    assert lanzados == ["shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"]
+    assert desktop.shortcut_target(indice_real["Microsoft Teams"]) is None  # no se le puede pasar una carpeta
+
+
+def test_si_no_la_encuentra_vuelve_a_leer_la_lista(monkeypatch):
+    lecturas = []
+
+    def indice(refresh=False):  # como el de verdad: tras releer, la lista nueva queda guardada
+        lecturas.append(refresh)
+        return {"Nueva App": Path("C:/x/Nueva App.lnk")} if True in lecturas else {"Vieja": Path("C:/x/Vieja.lnk")}
+
+    monkeypatch.setattr(desktop, "app_index", indice)
+    monkeypatch.setattr(desktop, "_index_cache", (0.0, {}))
+    assert desktop.find_apps("nueva app")[0][0] == "Nueva App" and True in lecturas
+
+
+def test_lee_la_lista_del_menu_inicio_de_windows():
+    import sys as _sys
+
+    if _sys.platform != "win32":
+        pytest.skip("solo Windows")
+    apps = desktop._start_apps()
+    assert len(apps) > 10 and all(isinstance(v, str) and v for v in apps.values())
+
+
+@pytest.mark.parametrize("consulta, primera", [
+    ("tienda de microsoft", "Microsoft Store"), ("la tienda de microsoft", "Microsoft Store"),
+    ("el correo de outlook", "Outlook"), ("microsoft teams", "Microsoft Teams"),
+])
+def test_frases_de_varias_palabras(indice_real, consulta, primera):
+    assert desktop.find_apps(consulta)[0][0] == primera
+
+
+def test_no_abre_nada_si_no_esta_seguro(indice_real, monkeypatch):
+    lanzados = []
+    monkeypatch.setattr(desktop.os, "startfile", lambda destino: lanzados.append(destino), raising=False)
+    with pytest.raises(LookupError, match="¿Te refieres a alguna de estas"):
+        desktop.open_app("stim")  # se parece a «Steam», pero poco: mejor preguntar
+    assert lanzados == []
