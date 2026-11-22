@@ -14,6 +14,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Union
 
 from config.settings import settings
+from core.jobs import DANGER_MARK
 from extension_loader import ExtensionLoader
 from tools.registry import ToolRegistry, get_global_registry
 
@@ -111,6 +112,7 @@ def coerce_arguments(arguments: Dict[str, Any], parameters: Optional[Dict[str, A
 # Herramientas que meten en la conversación datos privados de este equipo.
 PRIVATE_READ_TOOLS = frozenset({
     "read_file", "file_reader", "grep_files", "leer_pantalla", "buscar_memoria", "buscar_historial",
+    "buscar_en_documentos", "ver_cambios_git",
 })
 # Herramientas que envían a internet datos que decide el modelo (URL, búsqueda, parámetros).
 OUTBOUND_TOOLS = frozenset({
@@ -196,12 +198,20 @@ class ToolExecutor:
         if self.ask_user is None:
             return f"Requiere confirmación del usuario y no hay interfaz para pedirla: {descripcion}"
 
-        respuesta = self.ask_user(tool_name, descripcion)
-        if inspect.isawaitable(respuesta):
-            respuesta = await respuesta
+        respuesta = await self._preguntar(tool_name, descripcion)
+        if respuesta and descripcion.startswith(DANGER_MARK):
+            # Acción peligrosa: un segundo «sí» explícito, en la interfaz que sea (ventana, consola o voz).
+            respuesta = await self._preguntar(
+                tool_name, f"SEGUNDA CONFIRMACIÓN. ¿Seguro? Puede no tener vuelta atrás.\n{descripcion}")
         if respuesta:
             return None
         return f"El usuario rechazó la acción: {descripcion}. No la repitas; pregúntale qué prefiere."
+
+    async def _preguntar(self, tool_name: str, descripcion: str) -> bool:
+        respuesta = self.ask_user(tool_name, descripcion)
+        if inspect.isawaitable(respuesta):
+            respuesta = await respuesta
+        return bool(respuesta)
 
     async def execute(
         self,

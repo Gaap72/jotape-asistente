@@ -20,7 +20,7 @@ from .github import (
     github_get_file,
     github_create_pr,
 )
-from .commands import detener_tarea, ejecutar_comando, ver_salida_tarea, ver_tareas
+from .commands import detener_tarea, ejecutar_comando, relanzar_tarea, ver_salida_tarea, ver_tareas
 from .desktop import (
     abrir_aplicacion,
     abrir_en_aplicacion,
@@ -37,6 +37,8 @@ from .routines import ejecutar_rutina, listar_rutinas
 from .timers import cancelar_temporizadores, poner_temporizador, ver_temporizadores
 from .watchers import quitar_vigilancia, repetir_comando, ver_vigilancias, vigilar_carpeta
 from .projects import info_proyecto, ver_proyectos
+from .maintenance import hacer_respaldo, ver_respaldos, ver_uso
+from .git_helper import hacer_commit, ver_cambios_git
 from .history import buscar_historial
 from .memory import (
     recordar,

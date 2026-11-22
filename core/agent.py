@@ -70,6 +70,35 @@ def now_line(ahora: Optional[datetime] = None) -> str:
             f"de {ahora.year}, {ahora:%H:%M}.")
 
 
+COMMAND_REQUEST_RE = re.compile(
+    r"^(?:oye[, ]+)?(?:por favor[, ]+)?(?:ejecuta|corre|lanza)(?: el comando)?\s*[:,]?\s*[`'\"«]?(?P<cmd>.+?)[`'\"»]?"
+    r"\s+en\s+(?:la carpeta\s+|el proyecto\s+)?[`'\"«]?(?P<carpeta>[^`'\"»]+?)[`'\"»]?[.!]?$",
+    re.IGNORECASE,
+)
+
+
+PANEL_COMMAND_RE = re.compile(r'^Ejecuta en la carpeta "(?P<carpeta>[^"]+)" el comando: (?P<cmd>.+)$')
+
+
+def forced_command(texto: str) -> Optional[Dict[str, str]]:
+    """«Ejecuta rd /s /q build en la carpeta X» -> {'comando', 'carpeta'}; None si no es una orden así de clara."""
+    from core.dictation import COMMAND_LIKE_RE
+
+    boton = PANEL_COMMAND_RE.match(texto.strip())  # los botones de la pestaña Proyectos
+    if boton:
+        return {"comando": boton.group("cmd").strip(), "carpeta": boton.group("carpeta").strip()}
+    m = COMMAND_REQUEST_RE.match(texto.strip())
+    if not m:
+        return None
+    comando, carpeta = m.group("cmd").strip(), m.group("carpeta").strip()
+    # Solo si es claramente un comando y la carpeta no sigue con otra petición («… y dime en qué rama está»).
+    if not COMMAND_LIKE_RE.match(comando.lower()) or re.search(r"\s(?:y|e|para|luego|después)\s", f" {carpeta} "):
+        return None
+    if len(carpeta.split()) > 6:
+        return None
+    return {"comando": comando, "carpeta": carpeta}
+
+
 def folders_line() -> str:
     """Dónde están las carpetas del usuario (si no, el modelo lista la carpeta actual)."""
     rutas = [Path(d).expanduser() for d in settings.allowed_dirs]
@@ -78,8 +107,9 @@ def folders_line() -> str:
     lista = "; ".join(f"{r.name} = {r}" for r in rutas)
     return (f"Carpetas del usuario: {lista}. Sus proyectos están dentro de esas carpetas (sobre todo "
             "Programacion): para verlos usa ver_proyectos o list_files. Para compilar, arrancar o probar un proyecto, "
-            "primero info_proyecto (te da el comando exacto) y luego ejecutar_comando en su carpeta, que siempre "
-            "pide permiso.")
+            "primero info_proyecto (te da el comando exacto) y luego ejecutar_comando en su carpeta. Si el usuario "
+            "te pide ejecutar un comando, llama a ejecutar_comando aunque parezca peligroso: la herramienta le muestra "
+            "el comando y le pide permiso (dos veces si es peligroso). No te niegues ni digas que no puedes.")
 
 
 def label_external(tool_name: str, result: Dict[str, Any]) -> Dict[str, Any]:
@@ -111,6 +141,8 @@ OPTIONAL_TOOL_GROUPS: Dict[str, re.Pattern[str]] = {
         r"proyecto|compil|build|arranca|ejecut|corre|inicia|instala|depend|prueba|test|servidor|deploy|despliega",
         re.IGNORECASE,
     ),
+    "tools.maintenance": re.compile(r"respald|copia de seguridad|backup|\buso\b|estad[ií]stic|errores|cu[aá]nto (?:te )?he usado", re.IGNORECASE),
+    "tools.git_helper": re.compile(r"git|commit|cambios|sube|subir|push|rama|repositorio|github", re.IGNORECASE),
     "tools.watchers": re.compile(
         r"vigil|pendiente de|archivos? nuevos?|av[ií]same (cuando|si)|cada \d+|cada (hora|media|minuto|d[ií]a)|rep[ie]t",
         re.IGNORECASE,
@@ -389,6 +421,13 @@ class Agent:
         nota = NOTE_RE.match(user_input.strip())
         if nota and len(nota.group("nota").split()) >= 2:
             async for evento in self._forced_tool_call("anotar", {"texto": nota.group("nota").strip()}):
+                yield evento
+
+        # «Ejecuta <comando> en <carpeta>»: siempre va a la herramienta, que es la que pide permiso (dos veces si
+        # es peligroso). En la prueba real el modelo se negaba por su cuenta a «rd /s /q build».
+        orden = forced_command(user_input)
+        if orden is not None:
+            async for evento in self._forced_tool_call("ejecutar_comando", orden):
                 yield evento
 
         # «Quita todas las vigilancias»: en la prueba real el modelo dijo «eliminadas» sin hacerlo.

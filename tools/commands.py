@@ -15,7 +15,11 @@ def _confirm_comando(args: Dict[str, Any]) -> Optional[str]:
         carpeta = jobs.resolve_folder(str(args.get("carpeta") or ""))
     except LookupError:
         return None  # la herramienta devolverá el error sin ejecutar nada
-    return f"Ejecutar en {carpeta}:\n    {str(args.get('comando', '')).strip()}"
+    comando = str(args.get("comando", "")).strip()
+    texto = f"Ejecutar en {carpeta}:\n    {comando}"
+    motivo = jobs.danger_reason(comando)
+    # Con la marca, el ejecutor pide una SEGUNDA confirmación (core/tool_executor.py).
+    return f"{jobs.DANGER_MARK}: {motivo}.\n{texto}" if motivo else texto
 
 
 @tool(confirm=_confirm_comando, always_confirm=True, timeout=jobs.MAX_WAIT + 30)
@@ -59,3 +63,22 @@ def detener_tarea(id: int = 0) -> str:
     """
     t = jobs.stop_job(int(id))
     return f"Tarea {t.id} «{t.comando}»: {t.estado()}."
+
+
+def _confirm_relanzar(args: Dict[str, Any]) -> Optional[str]:
+    try:
+        t = jobs.get_job(int(args.get("id") or 0))
+    except (LookupError, ValueError):
+        return None
+    return _confirm_comando({"comando": t.comando, "carpeta": t.carpeta})
+
+
+@tool(confirm=_confirm_relanzar, always_confirm=True, timeout=jobs.MAX_WAIT + 30)
+def relanzar_tarea(id: int, espera: int = jobs.DEFAULT_WAIT) -> Dict[str, Any]:
+    """Vuelve a lanzar el comando de una tarea anterior (p. ej. una que quedó a medias al cerrar JotaPe). Pide permiso mostrando el comando.
+
+    Args:
+        id: Número de la tarea a relanzar.
+        espera: Segundos a esperar el resultado antes de dejarlo en segundo plano (máx. 300).
+    """
+    return jobs.relaunch_job(int(id), int(espera))

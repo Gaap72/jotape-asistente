@@ -462,6 +462,12 @@ def start_scheduler() -> bool:
     _scheduler_lock = bloqueo
 
     def bucle() -> None:
+        try:
+            from core import jobs
+
+            jobs.startup_report()  # tareas que quedaron a medias o siguen corriendo de la sesión anterior
+        except Exception:
+            logger.exception("Error revisando las tareas de la sesión anterior")
         while True:
             try:
                 fire_due()
@@ -473,6 +479,12 @@ def start_scheduler() -> bool:
                 watchers.tick()  # vigilancias de carpetas y comandos repetidos
             except Exception:
                 logger.exception("Error revisando vigilancias")
+            try:
+                from core import backup
+
+                backup.maybe_backup()  # respaldo diario de tus datos (como mucho una revisión por hora)
+            except Exception:
+                logger.exception("Error en el respaldo diario")
             time.sleep(CHECK_SECONDS)
 
     _scheduler_thread = threading.Thread(target=bucle, daemon=True, name="jotape-recordatorios")

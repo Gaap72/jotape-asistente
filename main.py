@@ -37,6 +37,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--voz", action="store_true",
                         help=f"Consola en manos libres: se activa diciendo «{settings.voice_wake_word}».")
     parser.add_argument("--app", action="store_true", help="App de escritorio: JotaPe en su propia ventana (sin navegador).")
+    parser.add_argument("--respaldo", action="store_true", help="Hace ahora una copia de seguridad de tus datos (se hace sola a diario).")
+    parser.add_argument("--restaurar", metavar="ZIP", help="Vuelve a un respaldo (antes guarda el estado actual).")
     parser.add_argument("--crear-accesos", action="store_true", help="Crea los accesos «JotaPe» en el escritorio y el menú Inicio.")
     parser.add_argument("--web", action="store_true", help="Interfaz web local en el navegador (http://127.0.0.1:8765).")
     parser.add_argument("--no-abrir", action="store_true", help="Con --web: no abrir el navegador automáticamente.")
@@ -71,6 +73,18 @@ def main(argv=None) -> None:
 
         print(f"🎧 JotaPe en segundo plano: di «{settings.voice_wake_word}» o «JP». Icono junto al reloj para pausar o salir.")
         sys.exit(run_background())
+    if args.respaldo or args.restaurar:
+        from core import backup
+
+        if args.restaurar:
+            if input(f"¿Volver al respaldo {args.restaurar}? Lo actual se guarda antes como respaldo. (s/n) > ").strip().lower() not in ("s", "si", "sí"):
+                print("Cancelado.")
+                return
+            print(f"✅ Restaurados {len(backup.restore(args.restaurar))} archivos.")
+        else:
+            ruta = backup.make_backup()
+            print(f"✅ Respaldo: {ruta}" if ruta else "No hay datos que respaldar todavía.")
+        return
     if args.crear_accesos:
         from core.app import create_shortcuts
 

@@ -65,6 +65,9 @@
   dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); max-width: 460px; }
   dialog::backdrop { background: rgba(0,0,0,.4); }
   #permiso-texto { white-space: pre-wrap; overflow-wrap: anywhere; }
+  dialog.peligro { border: 2px solid var(--bad); }
+  dialog.peligro strong { color: var(--bad); }
+  dialog.peligro #si { background: var(--bad); border-color: var(--bad); }
   dialog .acciones { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
   .tabs button { font-size: 13px; padding: 10px 4px; }
   .badge { background: var(--accent); color: #fff; border-radius: 9px; padding: 0 6px; font-size: 11px; margin-left: 4px; }
@@ -79,6 +82,14 @@
   .item.abierto { background: var(--bg); }
   dialog.salida { width: min(900px, 92vw); max-width: none; }
   dialog.salida pre { background: var(--code); padding: 10px; border-radius: 8px; max-height: 60vh; overflow: auto; font-size: 12.5px; white-space: pre-wrap; margin: 10px 0 0; }
+  .tarjetas { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 12px 0; }
+  .tarjeta { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  .tarjeta b { display: block; font-size: 22px; } .tarjeta small { color: var(--muted); }
+  .barras { display: grid; grid-template-columns: 150px 1fr 70px; gap: 4px 10px; align-items: center; font-size: 13px; margin: 6px 0 12px; }
+  .barras .b { height: 12px; border-radius: 3px; background: var(--muted); opacity: .55; min-width: 2px; }
+  .barras .b.acento { background: var(--accent); opacity: 1; }
+  .barras .n { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+  .errores { font-size: 12.5px; color: var(--muted); max-height: 180px; overflow: auto; margin: 0; padding-left: 18px; }
   #toasts { position: fixed; right: 16px; bottom: 80px; display: flex; flex-direction: column; gap: 8px; z-index: 10; }
   .toast { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 8px; padding: 10px 12px;
            max-width: 380px; box-shadow: 0 6px 20px rgba(0,0,0,.18); font-size: 14px; cursor: pointer; }
@@ -92,6 +103,7 @@
   <h1>JotaPe</h1>
   <span class="meta" id="meta">conectando…</span>
   <label class="meta" title="Leer las respuestas por los altavoces de este equipo"><input type="checkbox" id="leer"> 🔊 Voz</label>
+  <button id="uso-btn" title="Cómo has usado JotaPe: peticiones, tiempos, herramientas y errores">📊 Uso</button>
   <button id="nuevo" title="Empieza una conversación nueva (la actual queda en el historial)">Nuevo chat</button>
 </header>
 <main>
@@ -120,6 +132,12 @@
   <div class="meta" id="salida-estado"></div>
   <pre id="salida-texto"></pre>
   <div class="acciones"><button id="salida-detener">Detener</button><button class="primary" id="salida-cerrar">Cerrar</button></div>
+</dialog>
+<dialog id="uso" class="salida">
+  <div style="display:flex;align-items:center;gap:8px"><strong>Uso de JotaPe</strong>
+    <select id="uso-dias" style="margin-left:auto"><option value="7">7 días</option><option value="30">30 días</option><option value="90">90 días</option></select></div>
+  <div id="uso-cuerpo"></div>
+  <div class="acciones"><button class="primary" id="uso-cerrar">Cerrar</button></div>
 </dialog>
 <div id="toasts"></div>
 <script>
@@ -228,6 +246,35 @@ $("salida-detener").onclick = async () => {
   await fetch(`/api/tareas/${salidaId}/detener`, { method: "POST", headers: H }); refrescarPanel();
 };
 
+// ------------------------------------------------------------------------ uso
+function barras(filas, etiqueta, valor, sufijo, acento) {
+  const max = Math.max(1, ...filas.map(valor));
+  return `<div class="barras">${filas.map((f) => `<span>${esc(etiqueta(f))}</span><div class="b${acento && acento(f) ? " acento" : ""}" style="width:${(valor(f) / max) * 100}%"></div><span class="n">${valor(f)}${sufijo(f)}</span>`).join("")}</div>`;
+}
+async function abrirUso() {
+  const d = await (await fetch(`/api/uso?dias=${$("uso-dias").value}`)).json();
+  const tarjeta = (n, t) => `<div class="tarjeta"><b>${n ?? "—"}</b><small>${t}</small></div>`;
+  let html = `<div class="tarjetas">${tarjeta(d.peticiones, "peticiones")}${tarjeta(d.respuesta_mediana_s != null ? d.respuesta_mediana_s + " s" : null, "respuesta típica")}` +
+             `${tarjeta(d.herramientas_usadas, "acciones con herramientas")}${tarjeta(d.fallos_de_herramientas, "acciones fallidas")}</div>`;
+  const ahora = new Date(), dos = (n) => String(n).padStart(2, "0");
+  const hoy = `${ahora.getFullYear()}-${dos(ahora.getMonth() + 1)}-${dos(ahora.getDate())}`;  // fecha local, no UTC
+  html += `<div class="sec">Peticiones por día</div>` + barras(d.por_dia, (f) => f.dia.slice(5).split("-").reverse().join("/"), (f) => f.peticiones, () => "", (f) => f.dia === hoy);
+  if (d.herramientas.length)
+    html += `<div class="sec">Herramientas más usadas</div>` + barras(d.herramientas, (f) => f.nombre, (f) => f.usos,
+      (f) => (f.fallos ? ` · ${f.fallos}✗` : ""), (f) => f.fallos > 0);
+  html += `<div class="sec">Errores recientes</div>` + (d.errores_recientes.length
+    ? `<ul class="errores">${d.errores_recientes.map((e) => `<li>${esc(e.hora)} · ${esc(e.texto)}</li>`).join("")}</ul>`
+    : '<div class="hint">Ninguno. 👍</div>');
+  const extra = [d.activaciones_por_voz ? `${d.activaciones_por_voz} activaciones por voz` : "", d.respuesta_lenta_s ? `las más lentas, ${d.respuesta_lenta_s} s` : "",
+                 Object.entries(d.arranques).map(([m, n]) => `${m}: ${n}`).join(", ")].filter(Boolean).join(" · ");
+  if (extra) html += `<div class="hint" style="margin-top:8px">${esc(extra)}</div>`;
+  $("uso-cuerpo").innerHTML = html;
+  if (!$("uso").open) $("uso").showModal();
+}
+$("uso-btn").onclick = abrirUso;
+$("uso-dias").onchange = abrirUso;
+$("uso-cerrar").onclick = () => $("uso").close();
+
 // ------------------------------------------------------------------ proyectos
 const ETIQUETAS = { instalar: "Instalar", compilar: "Compilar", ejecutar: "Ejecutar", probar: "Probar" };
 async function pintarProyectos() {
@@ -321,7 +368,11 @@ async function enviar(texto) {
           actual = null;
           if ($("leer").checked && e.message) fetch("/api/hablar", { method: "POST", headers: H, body: JSON.stringify({ texto: e.message }) });
         } else if (e.type === "confirm") {
-          permisoId = e.id; $("permiso-texto").textContent = `[${e.tool}] ${e.action}`; $("permiso").showModal();
+          permisoId = e.id; $("permiso-texto").textContent = `[${e.tool}] ${e.action}`;
+          const peligro = /PELIGROSO|SEGUNDA CONFIRMACIÓN/.test(e.action);
+          $("permiso").classList.toggle("peligro", peligro);
+          $("si").textContent = /SEGUNDA CONFIRMACIÓN/.test(e.action) ? "Sí, estoy seguro" : "Permitir";
+          $("permiso").showModal();
         } else if (e.type === "error") {
           burbuja("error", esc(e.message));
         } else if (e.type === "cancelled") {

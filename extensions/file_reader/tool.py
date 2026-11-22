@@ -17,11 +17,16 @@ except ImportError:  # la extensión también funciona fuera del proyecto
 # Constantes de configuración y seguridad (sin magic strings dispersos)
 TOOL_NAME: str = "file_reader"
 DEFAULT_ENCODING: str = "utf-8"
-DEFAULT_MAX_CHARS: int = 8000
+DEFAULT_MAX_CHARS: int = 4000  # medido: 8000 hacía tardar ~6,6 s al modelo en empezar a responder
 MAX_ALLOWED_CHARS: int = 32000
 MAX_FILE_BYTES: int = 2 * 1024 * 1024  # Límite físico de 2 MB para prevenir saturación de memoria
+MAX_DOC_BYTES: int = 50 * 1024 * 1024  # PDF y Word (solo se extrae su texto)
 
-ALLOWED_EXTENSIONS: FrozenSet[str] = frozenset({".txt", ".md", ".json", ".py"})
+ALLOWED_EXTENSIONS: FrozenSet[str] = frozenset({
+    ".txt", ".md", ".json", ".py", ".pdf", ".docx", ".csv", ".log", ".yaml", ".yml", ".toml", ".ini", ".xml",
+    ".html", ".css", ".js", ".ts", ".tsx", ".jsx", ".cs", ".java", ".c", ".cpp", ".h", ".php", ".lua", ".sql", ".bat", ".ps1",
+})
+DOC_EXTENSIONS: FrozenSet[str] = frozenset({".pdf", ".docx"})
 
 # Esquema estándar compatible con Function Calling (OpenAI / Ollama / vLLM)
 TOOL_DEFINITION: Dict[str, Any] = {
@@ -29,8 +34,8 @@ TOOL_DEFINITION: Dict[str, Any] = {
     "function": {
         "name": TOOL_NAME,
         "description": (
-            "Lee de forma segura el contenido de un archivo local permitido "
-            "(.txt, .md, .json, .py) y devuelve su texto codificado en UTF-8."
+            "Lee el texto de un archivo local: texto, código, PDF o Word (.docx). Si es largo devuelve el "
+            "principio y un índice; con 'buscar' devuelve solo los trozos donde aparece esa palabra."
         ),
         "parameters": {
             "type": "object",
@@ -38,16 +43,20 @@ TOOL_DEFINITION: Dict[str, Any] = {
                 "filepath": {
                     "type": "string",
                     "description": (
-                        "Ruta relativa o absoluta del archivo local que se desea leer "
-                        "(únicamente se permiten extensiones .txt, .md, .json o .py)."
+                        "Ruta del archivo (o con el nombre aproximado de su carpeta): .txt, .md, .py, .js, .cs, "
+                        ".json, .pdf, .docx y otros de texto."
                     ),
                 },
                 "max_chars": {
                     "type": "integer",
                     "description": (
-                        "Cantidad máxima de caracteres a retornar (opcional, por defecto 8000, "
+                        "Cantidad máxima de caracteres a retornar (opcional, por defecto 4000, "
                         "máximo 32000)."
                     ),
+                },
+                "buscar": {
+                    "type": "string",
+                    "description": "Palabra o frase a buscar dentro del archivo (opcional): devuelve solo esos trozos.",
                 },
             },
             "required": ["filepath"],
@@ -97,7 +106,7 @@ def _validar_ruta_y_extension(filepath: str) -> Tuple[bool, str, Path]:
     except OSError as exc:
         return False, f"No fue posible inspeccionar el archivo: {exc}", ruta_resuelta
 
-    if tamano_bytes > MAX_FILE_BYTES:
+    if tamano_bytes > (MAX_DOC_BYTES if sufijo in DOC_EXTENSIONS else MAX_FILE_BYTES):
         return (
             False,
             f"El archivo excede el tamaño máximo permitido ({tamano_bytes} bytes > {MAX_FILE_BYTES} bytes).",
@@ -116,6 +125,7 @@ def run(**kwargs: Any) -> Dict[str, Any]:
         max_chars (int, opcional): Límite de caracteres a devolver.
     """
     filepath_raw: Any = kwargs.get("filepath", "")
+    buscar: str = str(kwargs.get("buscar") or "").strip()
     max_chars_raw: Any = kwargs.get("max_chars", DEFAULT_MAX_CHARS)
 
     try:
@@ -134,8 +144,22 @@ def run(**kwargs: Any) -> Dict[str, Any]:
         }
 
     try:
-        with open(ruta, mode="r", encoding=DEFAULT_ENCODING, errors="replace") as archivo:
-            contenido = archivo.read(limite_chars + 1)
+        try:  # PDF, Word, caché y búsqueda compartidos con read_file (core/documents.py)
+            from core import documents
+        except ImportError:
+            documents = None
+        if documents is not None:
+            texto = documents.extract_text(ruta)
+            if buscar:
+                trozos = documents.find_sections(texto, buscar)
+                return {"success": True, "tool": TOOL_NAME, "filepath": str(ruta), "buscado": buscar,
+                        "coincidencias": len(trozos), "trozos": trozos or [f"No aparece «{buscar}» en el archivo."]}
+            contenido = texto[:limite_chars + 1]
+        elif ruta.suffix.lower() in DOC_EXTENSIONS:
+            return {"success": False, "tool": TOOL_NAME, "error": "Para PDF y Word hace falta el proyecto JotaPe."}
+        else:
+            with open(ruta, mode="r", encoding=DEFAULT_ENCODING, errors="replace") as archivo:
+                contenido = archivo.read(limite_chars + 1)
 
         truncado = len(contenido) > limite_chars
         if truncado:
@@ -149,6 +173,8 @@ def run(**kwargs: Any) -> Dict[str, Any]:
             "characters_returned": len(contenido),
             "truncated": truncado,
             "content": contenido,
+            **({"aviso": "Archivo más largo: usa 'buscar' con una palabra para ir a lo que interesa, "
+                         "o max_chars para leer más."} if truncado else {}),
         }
     except PermissionError:
         return {
@@ -157,10 +183,10 @@ def run(**kwargs: Any) -> Dict[str, Any]:
             "filepath": str(ruta),
             "error": "Permiso denegado al intentar leer el archivo.",
         }
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return {
             "success": False,
             "tool": TOOL_NAME,
             "filepath": str(ruta),
-            "error": f"Error de lectura del sistema de archivos: {exc}",
+            "error": f"No se pudo leer el archivo: {exc}",
         }

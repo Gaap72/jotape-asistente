@@ -51,7 +51,8 @@ WATCHES_RE = re.compile(r"^(?:que (?:estas vigilando|vigilas|vigilancias(?: hay|
 WATCH_REMOVE_RE = re.compile(r"^(?:por favor )?(?:quita|borra|elimina|cancela|deten|desactiva) (?:la vigilancia" + _N +
                              r"|(?P<todas>todas) (?:las |mis )?vigilancias)$")
 COMMAND_LIKE_RE = re.compile(r"^(?:el |un )?(?:comando|git|npm|npx|node|dotnet|python|py|pip|pytest|yarn|pnpm|docker"
-                             r"|winget|cargo|mvn|gradle|flutter|ping|ipconfig|dir|cd)\b")
+                             r"|winget|cargo|mvn|gradle|flutter|ping|ipconfig|dir|cd|rd|rmdir|del|mkdir|copy|move|xcopy"
+                             r"|robocopy|powershell|cmd|php|composer|rojo|go|java|tasklist|taskkill|shutdown)\b")
 _NUMEROS = {"una": 1, "uno": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6, "siete": 7, "ocho": 8,
             "nueve": 9, "diez": 10}
 

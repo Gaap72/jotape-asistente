@@ -49,6 +49,8 @@ En la consola, `/ayuda` lista todos los comandos: `/voz`, `/escuchar`, `/histori
 | `core/reminders.py`, `core/notes.py` | Recordatorios con fecha o que se repiten (y su programador) y notas rápidas |
 | `core/jobs.py`, `core/watchers.py` | Comandos y tareas en segundo plano; vigilancias de carpetas y comandos repetidos |
 | `core/projects.py` | Tus proyectos: tipo y comandos (instalar, compilar, ejecutar, probar) |
+| `core/documents.py`, `core/backup.py`, `core/usage.py` | PDF y Word y lectura rápida; respaldo diario; estadísticas de uso |
+| `tools/git_helper.py` | Ver cambios de git, proponer el mensaje y hacer el commit (y subirlo) |
 | `core/app.py` | App de escritorio (`--app`) y accesos del escritorio y el menú Inicio |
 | `instalar.ps1`, `migrar.py`, `evaluar.py` | Instalar en un equipo, respaldo para otra PC, comparar modelos |
 | `config/settings.py` | Configuración (lee `.env`) |
@@ -126,7 +128,23 @@ JotaPe conoce tus carpetas (`ALLOWED_DIRS`) y puede usar los programas del equip
 - **Permiso siempre:** `ejecutar_comando` y `repetir_comando` preguntan aunque `CONFIRM_ACTIONS=false`. Sin una interfaz que pueda preguntar, no se ejecuta nada.
 - **Por voz:** las órdenes de comando («ejecuta git status…») van al agente, que pregunta en voz alta; las de estado («¿cómo van las tareas?», «¿qué vigilas?») responden al momento.
 - **Dónde queda todo:** la salida de cada tarea en `data/tareas/`, las vigilancias en `data/vigilancias.json` (siguen tras reiniciar; las revisa el mismo programador que los recordatorios, cada 15 s).
-- **Límites:** solo se vigilan carpetas permitidas. Las tareas en curso se pierden si JotaPe se cierra (los comandos repetidos vuelven a lanzarse a su hora).
+- **Comandos peligrosos:** borrar sin Papelera (`del`, `rd /s`), `git push --force`, `git reset --hard`, `git clean`, formatear, tocar el registro, apagar el equipo… piden permiso **dos veces** (aviso en rojo y «Sí, estoy seguro»), en la ventana, la consola o por voz.
+- **Si cierras JotaPe:** cada tarea queda anotada en `data/tareas/registro.json`. Al volver, las que siguen corriendo se «adoptan» (ves su salida y puedes detenerlas) y te avisa de las que acabaron sin que pudiera ver el resultado; «relanza la tarea 3» las vuelve a lanzar (con permiso).
+- **Límites:** solo se vigilan carpetas permitidas.
+
+## Documentos, git, respaldo y uso
+
+| Dices o escribes | Hace |
+| --- | --- |
+| «¿qué dice mi documento de árboles binarios sobre el recorrido inorden?» | **Lee PDF y Word** (.docx) además de texto y código; encuentra el archivo por su nombre aunque no digas la carpeta ni la extensión |
+| «busca en mis documentos de Escuela dónde se habla de OAuth» | Busca dentro de todos los PDF y Word de una carpeta (una línea por documento) |
+| Archivos largos | Lee el principio con un índice; con «buscar» va directo a los trozos que interesan (más rápido para el modelo) |
+| «¿qué cambios tengo sin guardar en prpyecto IA? propón un mensaje» | **Ayudante de git:** rama, archivos cambiados, resumen y un mensaje de commit propuesto |
+| «haz el commit con ese mensaje y súbelo» | Commit y, si lo pides, `git push`: siempre con permiso mostrando mensaje y archivos; se niega si hay secretos (.env, claves) entre los cambios |
+| «haz un respaldo de mis datos», «¿qué respaldos tengo?» | **Respaldo:** se hace solo una vez al día en `Documentos\JotaPe-respaldos` (memoria, notas, recordatorios, vigilancias, rutinas, voz, chats; nunca el `.env`) y se guardan los 14 últimos |
+| «¿cuánto he usado JotaPe esta semana y qué errores hubo?» o el botón **📊 Uso** | **Uso:** peticiones por día, respuesta típica, herramientas más usadas con sus fallos y errores recientes, sacado de `logs/agente.log` |
+
+`python main.py --respaldo` hace un respaldo al momento y `python main.py --restaurar <archivo.zip>` vuelve a uno (antes guarda el estado actual como respaldo «antes-de-restaurar»).
 
 ## Memoria
 
@@ -252,7 +270,8 @@ El log está en `logs/agente.log`: cada mensaje, cada herramienta usada con sus 
 ## Seguridad
 
 - **Carpetas permitidas:** solo se crea, modifica, mueve o borra dentro de `ALLOWED_DIRS` (`.env`). Las carpetas del sistema, `AppData` y `.ssh` siempre están bloqueadas.
-- **Comandos:** cualquier comando, pero siempre mostrando el comando exacto y la carpeta y pidiendo permiso (incluso con `CONFIRM_ACTIONS=false`).
+- **Comandos:** cualquier comando, pero siempre mostrando el comando exacto y la carpeta y pidiendo permiso (incluso con `CONFIRM_ACTIONS=false`); los peligrosos, dos veces.
+- **Respaldo:** los respaldos automáticos nunca incluyen el `.env` ni los modelos, por si Documentos se sincroniza con la nube.
 - **Confirmación:** antes de borrar, sobrescribir, mover, hacer peticiones POST/PUT/DELETE, tocar GitHub o generar imágenes de pago, el agente pregunta (`s/n` en consola, diálogo en la ventana). Se desactiva con `CONFIRM_ACTIONS=false`.
 - **Papelera:** `delete_file` manda a la Papelera de reciclaje; nada se borra para siempre.
 - **Secretos:** no lee ni busca dentro de `.env`, claves SSH, `.pem`/`.key` ni credenciales.

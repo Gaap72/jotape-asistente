@@ -59,6 +59,15 @@ def datos_temporales(monkeypatch, tmp_path):
     monkeypatch.setattr(routines, "ROUTINES_FILE", tmp_path / "rutinas.json")
     monkeypatch.setattr(settings, "notes_file", str(tmp_path / "notas.md"))
     monkeypatch.setattr(settings, "reminders_file", str(tmp_path / "recordatorios.json"))
+    import core.backup as backup
+    import core.jobs as jobs
+
+    # Tareas: registro propio de cada test (nunca data/tareas real) y respaldos en tmp.
+    monkeypatch.setattr(jobs, "JOBS_DIR", tmp_path / "tareas")
+    monkeypatch.setattr(jobs, "_jobs", {})
+    monkeypatch.setattr(jobs, "_loaded", False)
+    monkeypatch.setattr(jobs, "_next_id", 1)
+    monkeypatch.setenv("BACKUP_DIR", str(tmp_path / "respaldos"))
 
 
 @pytest.fixture

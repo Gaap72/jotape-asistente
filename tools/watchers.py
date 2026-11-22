@@ -23,8 +23,11 @@ def _confirm_repetir(args: Dict[str, Any]) -> Optional[str]:
         carpeta = jobs.resolve_folder(str(args.get("carpeta") or ""))
     except LookupError:
         return None
-    return (f"Ejecutar cada {args.get('cada_minutos')} min en {carpeta} (hasta que quites la vigilancia):\n"
-            f"    {str(args.get('comando', '')).strip()}")
+    comando = str(args.get("comando", "")).strip()
+    texto = (f"Ejecutar cada {args.get('cada_minutos')} min en {carpeta} (hasta que quites la vigilancia):\n"
+             f"    {comando}")
+    motivo = jobs.danger_reason(comando)
+    return f"{jobs.DANGER_MARK}: {motivo}, y se repetirá solo.\n{texto}" if motivo else texto
 
 
 @tool(confirm=_confirm_repetir, always_confirm=True)

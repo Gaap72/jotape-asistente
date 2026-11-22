@@ -369,6 +369,12 @@ def create_app(session: Optional[WebSession] = None) -> Flask:
         except LookupError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 404
 
+    @app.get("/api/uso")
+    def uso():
+        from core import usage
+
+        return jsonify(usage.summary(dias=max(1, min(request.args.get("dias", type=int, default=7), 90))))
+
     @app.get("/api/proyectos")
     def proyectos():
         from core import projects

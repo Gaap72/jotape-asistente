@@ -5,6 +5,7 @@ que borran o sobrescriben piden confirmación (ver core/security.py).
 """
 
 import fnmatch
+import logging
 import os
 import re
 import shutil
@@ -13,6 +14,8 @@ from typing import Any, Dict, List, Optional
 
 from core.security import ensure_readable, ensure_writable, is_sensitive, move_to_trash, resolve
 from tools.registry import tool
+
+logger = logging.getLogger(__name__)
 
 GREP_MAX_RESULTS: int = 500
 SKIP_DIRS = frozenset({".git", "node_modules", "venv", ".venv", "__pycache__"})
@@ -23,6 +26,8 @@ SEARCH_SKIP_DIRS = SKIP_DIRS | frozenset({
     "target", "Library", "Temp", "Logs", ".mypy_cache", ".pytest_cache", ".tox", "coverage", "packages",
 })
 GREP_MAX_FILE_BYTES: int = 2 * 1024 * 1024  # archivos más grandes (modelos, bases de datos) no se leen
+DOCS_MAX_FILES: int = 200
+DOCS_MAX_LISTED: int = 12
 
 
 def counted(items: List[str], nombre: str) -> Dict[str, Any]:
@@ -57,7 +62,36 @@ def locate(path: str) -> str:
         base = find_folder(nombre)
         if base is not None and (base.joinpath(*partes[j + 1:])).exists():
             return str(base.joinpath(*partes[j + 1:]))
+    # Último intento: el archivo por su nombre (aunque el modelo se inventara la extensión o la carpeta).
+    if original.name:
+        encontrado = find_file(original.name)
+        if encontrado is not None:
+            return str(encontrado)
     return str(ruta)
+
+
+def find_file(nombre: str, max_archivos: int = 60000) -> Optional[Path]:
+    """Un archivo por su nombre dentro de las carpetas permitidas: igual, o con el mismo nombre y otra extensión
+    («Documentacion_UTM.md» encuentra «Documentacion_UTM.docx»). Prefiere documentos y el más reciente."""
+    from core.security import allowed_dirs
+
+    buscado = Path(nombre)
+    exacto, por_nombre = [], []
+    vistos = 0
+    for base in allowed_dirs():
+        for ruta in walk_files(base):
+            vistos += 1
+            if vistos > max_archivos:
+                break
+            if ruta.name.lower() == buscado.name.lower():
+                exacto.append(ruta)
+            elif ruta.stem.lower() == buscado.stem.lower() and buscado.stem:
+                por_nombre.append(ruta)
+    candidatos = exacto or por_nombre
+    if not candidatos:
+        return None
+    prioridad = {".docx": 0, ".pdf": 1, ".md": 2, ".txt": 3}
+    return min(candidatos, key=lambda p: (prioridad.get(p.suffix.lower(), 9), -p.stat().st_mtime))
 
 
 # ------------------------------------------------- reglas de confirmación
@@ -89,29 +123,36 @@ def _confirm_copy(args: Dict[str, Any]) -> Optional[str]:
 
 # ------------------------------------------------------------- lectura
 @tool
-def read_file(path: str, offset: int = 0, limit: Optional[int] = None) -> str:
-    """Lee un archivo de texto y devuelve su contenido con números de línea.
+def read_file(path: str, offset: int = 0, limit: Optional[int] = None, buscar: str = "") -> str:
+    """Lee un archivo de texto, PDF o Word (.docx) con números de línea. Si es largo, da el principio y un índice; con 'buscar' devuelve solo los trozos donde aparece esa palabra (más rápido).
 
     Args:
-        path: Ruta del archivo (absoluta o relativa).
+        path: Ruta del archivo (absoluta, relativa o con el nombre aproximado de su carpeta).
         offset: Número de líneas a saltar desde el inicio.
-        limit: Máximo de líneas a devolver; vacío para todas.
+        limit: Máximo de líneas a devolver; vacío para lo que quepa.
+        buscar: Palabra o frase a buscar dentro del archivo; vacío para leer desde el principio.
     """
+    from core import documents
+
     full_path = ensure_readable(locate(path))
     if not full_path.exists():
         raise FileNotFoundError(f"File not found: {path}")
     if not full_path.is_file():
         raise ValueError(f"Not a file: {path}")
+    if full_path.suffix.lower() not in documents.DOC_SUFFIXES and _parece_binario(full_path):
+        raise ValueError(f"'{full_path.name}' es un archivo binario, no de texto.")
 
-    with open(full_path, "r", encoding="utf-8", errors="replace") as f:
-        lines = f.readlines()
-
-    if offset > 0:
-        lines = lines[offset:]
-    if limit is not None:
-        lines = lines[:limit]
-
-    return "".join(f"{i + offset + 1}: {line}" for i, line in enumerate(lines))
+    datos = documents.excerpt(documents.extract_text(full_path), buscar.strip(), max(0, int(offset)),
+                              int(limit) if limit else None)
+    if buscar.strip():
+        return f"[{datos['coincidencias']} coincidencias de «{buscar}» en {datos['lineas_totales']} líneas]\n\n" + \
+            "\n...\n".join(datos["trozos"])
+    texto = str(datos["contenido"])
+    if "aviso" in datos:
+        texto += f"\n\n[{datos['aviso']}]"
+        if datos.get("indice"):
+            texto += "\n[Índice: " + " | ".join(datos["indice"]) + "]"
+    return texto
 
 
 @tool
@@ -158,6 +199,46 @@ def _parece_binario(ruta: Path) -> bool:
             return b"\0" in f.read(2048)
     except OSError:
         return True
+
+
+@tool(timeout=180)
+def buscar_en_documentos(texto: str, carpeta: str = "") -> Dict[str, Any]:
+    """Busca una palabra o frase dentro de los PDF y Word (.docx) de una carpeta y sus subcarpetas (p. ej. tus apuntes o entregables de la escuela).
+
+    Args:
+        texto: Palabra o frase a buscar.
+        carpeta: Carpeta donde buscar (ruta o nombre aproximado); vacío = ~/Documents.
+    """
+    from core import documents
+
+    base = resolve(locate(carpeta)) if carpeta.strip() else Path.home() / "Documents"
+    resultados: List[str] = []
+    revisados = 0
+    for ruta in walk_files(base):
+        if ruta.suffix.lower() not in documents.DOC_SUFFIXES or is_sensitive(ruta):
+            continue
+        revisados += 1
+        if revisados > DOCS_MAX_FILES:
+            break
+        try:
+            trozos = documents.find_sections(documents.extract_text(ruta), texto, contexto=0, maximo=20)
+        except Exception as exc:  # PDF dañado o protegido: se salta
+            logger.info("No se pudo leer %s: %s", ruta, exc)
+            continue
+        if trozos:
+            # Una línea por documento (medido: con trozos largos el modelo tardaba ~45 s en contestar).
+            primera = " ".join(trozos[0].split(": ", 1)[-1].split())[:160]
+            veces = f"{len(trozos)}{'+' if len(trozos) == 20 else ''}"
+            resultados.append(f"{ruta.relative_to(base)} ({veces} veces): «{primera}»")
+    resultados.sort(key=lambda r: -int(re.search(r"\((\d+)", r).group(1)))
+    datos = counted(resultados[:DOCS_MAX_LISTED], "coincidencias")
+    if len(resultados) > DOCS_MAX_LISTED:
+        datos["aviso_lista"] = f"Hay {len(resultados)} documentos con coincidencias; se muestran los {DOCS_MAX_LISTED} con más."
+    datos["siguiente_paso"] = "Para ver qué dice uno en detalle, usa read_file con su ruta y 'buscar'."
+    datos["documentos_revisados"] = min(revisados, DOCS_MAX_FILES)
+    if revisados > DOCS_MAX_FILES:
+        datos["aviso"] = f"Había más de {DOCS_MAX_FILES} documentos; busca en una carpeta más concreta."
+    return datos
 
 
 @tool
