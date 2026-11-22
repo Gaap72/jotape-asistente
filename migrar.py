@@ -34,7 +34,9 @@ for _flujo in (sys.stdout, sys.stderr):
 ALWAYS_SKIP = {"venv", ".venv", "__pycache__", ".pytest_cache", "logs", "trabajador-definitivo", "wheelhouse",
                "ollama-modelos"}
 SKIP_UNLESS_FULL = {"models"}
-SKIP_FILES = {"jotape.lock"}
+SKIP_FILES = {"jotape.lock", "app.lock", "recordatorios.lock"}
+# Caché del navegador de la app (se rehace sola; además, con la app abierta está en uso y no se puede copiar).
+ALWAYS_SKIP |= {"app-webview"}
 OLLAMA_REGISTRY = ("registry.ollama.ai", "library")
 
 

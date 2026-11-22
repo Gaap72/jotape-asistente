@@ -151,7 +151,7 @@ def test_orden_de_voz_la_aplica_y_lo_dice():
         ("sube el volumen", VoiceIntent("keys", text="volume up")),
         ("siguiente canción", VoiceIntent("keys", text="next track")),
         # Frases largas no son atajos: van al agente.
-        ("reproduce música de Queen en YouTube", None),
+        ("reproduce música de Queen en YouTube", VoiceIntent("music", "playlist", "Queen")),  # música: directo
         ("copia el archivo notas a la carpeta Escuela", None),
     ],
 )

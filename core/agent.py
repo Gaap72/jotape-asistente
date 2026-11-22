@@ -124,7 +124,8 @@ OPTIONAL_TOOL_GROUPS: Dict[str, re.Pattern[str]] = {
         r"github|repo|pull ?request|\bprs?\b|issue|commit|rama|branch", re.IGNORECASE
     ),
     "tools.multimedia": re.compile(
-        r"imagen|image|foto|dibuj|audio|transcri|youtube|v[ií]deo|m[uú]sica|canci[oó]n|reproduc|escuchar|whisper|dall",
+        r"imagen|image|foto|dibuj|audio|transcri|youtube|v[ií]deo|m[uú]sica|canci[oó]n|reproduc|escuchar|whisper|dall"
+        r"|playlist|lista de reproducci|cantante|artista|banda|[aá]lbum|\brolas?\b|\bmix\b|spotify",
         re.IGNORECASE,
     ),
     "tools.history": PAST_CONVERSATION_PATTERN,
@@ -425,6 +426,17 @@ class Agent:
 
         # «Ejecuta <comando> en <carpeta>»: siempre va a la herramienta, que es la que pide permiso (dos veces si
         # es peligroso). En la prueba real el modelo se negaba por su cuenta a «rd /s /q build».
+        # «Pon una playlist de Milo J»: siempre a la herramienta. El modelo contestaba «no puedo poner
+        # playlists» porque ni siquiera tenía la herramienta de música entre las disponibles.
+        from core.dictation import music_request
+
+        musica = music_request(user_input)
+        if musica is not None:
+            async for evento in self._forced_tool_call(
+                "reproducir_youtube", {"termino_busqueda": musica["termino"], "playlist": musica["playlist"]}
+            ):
+                yield evento
+
         orden = forced_command(user_input)
         if orden is not None:
             async for evento in self._forced_tool_call("ejecutar_comando", orden):

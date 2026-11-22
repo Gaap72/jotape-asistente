@@ -1,8 +1,10 @@
 import base64
 import mimetypes
 import os
+import re
 import webbrowser
 from typing import Optional
+from urllib.parse import quote_plus
 from tools.registry import tool
 from config.settings import settings
 from core.security import ensure_readable
@@ -95,22 +97,55 @@ def analyze_image(file_path: str, prompt: str = "Describe this image in detail")
     return response.choices[0].message.content or ""
 
 
+YOUTUBE_PLAYLIST_FILTER: str = "EgIQAw=="  # filtro «Listas de reproducción» de la búsqueda de YouTube
+_WATCH_IN_LIST = re.compile(r'"watchEndpoint":\{"videoId":"([\w-]{11})","playlistId":"((?:PL|OL|RD)[\w-]+)"')
+_PLAYLIST_ID = re.compile(r'"playlistId":"((?:PL|OL)[\w-]+)"')
+
+
+def find_youtube_playlist(termino: str) -> Optional[str]:
+    """URL que reproduce la primera playlist de YouTube para `termino` (None si no hay o no hay internet)."""
+    import requests
+
+    try:
+        r = requests.get("https://www.youtube.com/results", params={"search_query": termino, "sp": YOUTUBE_PLAYLIST_FILTER},
+                         headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "es-MX,es;q=0.9"}, timeout=12)
+        r.raise_for_status()
+    except requests.RequestException:
+        return None
+    m = _WATCH_IN_LIST.search(r.text)
+    if m:
+        return f"https://www.youtube.com/watch?v={m.group(1)}&list={m.group(2)}"
+    m = _PLAYLIST_ID.search(r.text)
+    return f"https://www.youtube.com/playlist?list={m.group(1)}" if m else None
+
+
 @tool
-def reproducir_youtube(termino_busqueda: str) -> str:
-    """Abre y reproduce en el navegador un video de YouTube que coincida con la búsqueda.
+def reproducir_youtube(termino_busqueda: str, playlist: bool = False) -> str:
+    """Pone música o videos de YouTube en el navegador: una canción, un video o una playlist (lista de reproducción) de un artista. Úsala para «pon…», «reproduce…», «quiero escuchar…».
 
     Args:
-        termino_busqueda: Canción, video o tema a buscar.
+        termino_busqueda: Artista, canción, álbum o tema a buscar, p. ej. 'Milo J' o 'Milo J Rara Vez'.
+        playlist: true para poner una playlist del artista o tema (varias canciones seguidas) en vez de un solo video.
     """
+    termino = termino_busqueda.strip()
+    if not termino:
+        raise ValueError("¿Qué quieres escuchar?")
+    busqueda = f"https://www.youtube.com/results?search_query={quote_plus(termino)}"
+    if playlist:
+        url = find_youtube_playlist(termino)
+        if url:
+            webbrowser.open(url)
+            return f"Reproduciendo una playlist de YouTube de «{termino}»."
+        webbrowser.open(busqueda + f"&sp={quote_plus(YOUTUBE_PLAYLIST_FILTER)}")
+        return f"No pude abrir una playlist directamente; abrí las playlists de «{termino}» en YouTube para que elijas."
     try:
         import pywhatkit
-        pywhatkit.playonyt(termino_busqueda)
-        return f"Playing YouTube video for: {termino_busqueda}"
+
+        pywhatkit.playonyt(termino)
+        return f"Reproduciendo en YouTube: «{termino}»."
     except ImportError:
-        search_url = f"https://www.youtube.com/results?search_query={termino_busqueda.replace(' ', '+')}"
-        webbrowser.open(search_url)
-        return f"Opened YouTube search for: {termino_busqueda} (pywhatkit not installed, opened search results)"
+        webbrowser.open(busqueda)
+        return f"Abrí la búsqueda de «{termino}» en YouTube."
     except Exception as e:
-        search_url = f"https://www.youtube.com/results?search_query={termino_busqueda.replace(' ', '+')}"
-        webbrowser.open(search_url)
-        return f"Opened YouTube search for: {termino_busqueda} (error with pywhatkit: {e})"
+        webbrowser.open(busqueda)
+        return f"Abrí la búsqueda de «{termino}» en YouTube (no pude reproducir directamente: {e})."

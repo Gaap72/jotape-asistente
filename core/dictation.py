@@ -50,6 +50,44 @@ TASK_STOP_RE = re.compile(r"^(?:deten|detener|para|cancela|termina|mata) (?:la )
 WATCHES_RE = re.compile(r"^(?:que (?:estas vigilando|vigilas|vigilancias(?: hay| tengo)?)|(?:mis|las) vigilancias)$")
 WATCH_REMOVE_RE = re.compile(r"^(?:por favor )?(?:quita|borra|elimina|cancela|deten|desactiva) (?:la vigilancia" + _N +
                              r"|(?P<todas>todas) (?:las |mis )?vigilancias)$")
+# Música: «pon una playlist de Milo J», «requiero que pongas música del cantante X», «ponme la canción Y».
+_MUSIC_VERB = (r"(?:pon|ponme|pongas|poner|ponga|reproduce|reproduceme|reproduzcas|reproducir|toca|tocame|quiero escuchar"
+               r"|quisiera escuchar|escuchar|play)")
+_MUSIC_OBJECT = (r"(?P<obj>playlist|lista de reproduccion|lista|musica|canciones|cancion|rolas?|mix|album|disco|temas?|video"
+                 r"|videos|exitos)")
+MUSIC_RE = re.compile(
+    r"\b" + _MUSIC_VERB + r"\s+(?:(?:una|un|la|el|las|los|algo de|algo|unas|unos)\s+)?" + _MUSIC_OBJECT +
+    r"\b(?:\s+(?:de la|del|de|por)\b)?\s*(?P<resto>.*)$"
+)
+MUSIC_ARTIST_RE = re.compile(r"\b(?:quiero|quisiera) escuchar (?:a\s+)?(?P<resto>.+)$")
+_MUSIC_NOT = re.compile(r"\b(?:volumen|mas (?:alta|alto|baja|bajo|fuerte)|bajale|subele|pausa|para la|detén|deten|silencio)\b")
+_MUSIC_PREFIX = re.compile(r"^(?:(?:el|la|los|las)\s+)?(?:cantante|artista|grupo|banda|rapero|rapera|cantautor|dj)\s+(?:de\s+)?", re.I)
+_MUSIC_TAIL = re.compile(r"\s+(?:en|por)\s+(?:youtube|el navegador|internet|spotify)\b.*$|\s+(?:por favor|porfa|jotape|jp)$", re.I)
+
+
+def music_request(orden: str) -> Optional[dict]:
+    """{'termino', 'playlist'} si es una petición de música; None si no («pon la música más baja» no lo es)."""
+    plano = normalize(orden)
+    if _MUSIC_NOT.search(plano):
+        return None
+    m = MUSIC_RE.search(plano)
+    objeto = m.group("obj") if m else ""
+    if not m:
+        m = MUSIC_ARTIST_RE.search(plano)
+        if not m:
+            return None
+    # El término con sus mayúsculas originales: se busca la misma cola de palabras en el texto original.
+    resto_plano = m.group("resto").strip()
+    palabras = orden.strip(" .!?¿¡").split()
+    n = len(resto_plano.split())
+    termino = " ".join(palabras[-n:]) if n else ""
+    termino = _MUSIC_TAIL.sub("", _MUSIC_PREFIX.sub("", termino)).strip(" ,.:;«»\"'")
+    if not termino or len(termino.split()) > 10:
+        return None
+    # Un solo video si se pide «la canción X» o «un video»; si no (playlist, música, mix, «quiero escuchar a X»), varias.
+    return {"termino": termino, "playlist": objeto not in ("cancion", "video", "tema")}
+
+
 COMMAND_LIKE_RE = re.compile(r"^(?:el |un )?(?:comando|git|npm|npx|node|dotnet|python|py|pip|pytest|yarn|pnpm|docker"
                              r"|winget|cargo|mvn|gradle|flutter|ping|ipconfig|dir|cd|rd|rmdir|del|mkdir|copy|move|xcopy"
                              r"|robocopy|powershell|cmd|php|composer|rojo|go|java|tasklist|taskkill|shutdown)\b")
@@ -137,6 +175,10 @@ def parse_intent(orden: str) -> Optional[VoiceIntent]:
         return VoiceIntent("notes_open")
     if NOTES_READ_RE.search(plano):
         return VoiceIntent("notes_read")
+    # Música antes que «abrir»: «pon una playlist de Milo J» no es abrir una app llamada así.
+    musica = music_request(orden)
+    if musica:
+        return VoiceIntent("music", text=musica["termino"], app="playlist" if musica["playlist"] else "")
     m = OPEN_AND_WRITE_RE.match(orden)
     if m:
         if COMPOSE_RE.search(m.group("resto")):
@@ -445,6 +487,16 @@ def handle_intent(
         frase = tasks_and_watches(intento)
         log(f"⚙️ {frase}")
         voz.say(frase, interruptible=intento.kind in ("tasks", "watches"))
+        return
+    if intento.kind == "music":
+        from tools.multimedia import reproducir_youtube
+
+        try:
+            frase = reproducir_youtube(intento.text, playlist=intento.app == "playlist")
+        except Exception as exc:
+            frase = f"No pude poner la música: {exc}"
+        log(f"🎵 {frase}")
+        voz.say(frase.split(";")[0], interruptible=False)
         return
     if intento.kind == "routine":
         _run_routine_by_voice(intento.app, voz, stop, log)

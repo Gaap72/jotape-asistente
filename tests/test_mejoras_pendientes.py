@@ -359,3 +359,52 @@ def test_busqueda_en_documentos_es_compacta(sandbox):
     r = buscar_en_documentos("oauth", str(sandbox))
     assert r["total"] == 3 and all("(1 veces)" in c and "«OAuth" in c for c in r["coincidencias"])
     assert sum(len(c) for c in r["coincidencias"]) < 600
+
+
+# ------------------------------------------------------------------- música
+@pytest.mark.parametrize("texto, esperado", [
+    ("requiero que pongas una playlist del cantante de milo J", {"termino": "milo J", "playlist": True}),
+    ("pon una playlist de Milo J", {"termino": "Milo J", "playlist": True}),
+    ("pon música de Bad Bunny", {"termino": "Bad Bunny", "playlist": True}),
+    ("ponme la canción Rara Vez de Milo J", {"termino": "Rara Vez de Milo J", "playlist": False}),
+    ("reproduce un video de gatos en youtube", {"termino": "gatos", "playlist": False}),
+    ("quiero escuchar a Peso Pluma", {"termino": "Peso Pluma", "playlist": True}),
+    ("toca canciones de Duki", {"termino": "Duki", "playlist": True}),
+    ("pon la música más baja", None), ("pon el volumen al 50", None), ("pon un temporizador de 5 minutos", None),
+    ("abre Chrome", None),
+])
+def test_reconoce_peticiones_de_musica(texto, esperado):
+    from core.dictation import music_request
+
+    assert music_request(texto) == esperado
+
+
+def test_por_voz_pone_musica_y_no_abre_una_app():
+    from core.dictation import parse_intent
+
+    intento = parse_intent("pon una playlist de Milo J")
+    assert (intento.kind, intento.text, intento.app) == ("music", "Milo J", "playlist")
+
+
+def test_playlist_abre_la_lista_y_si_no_hay_la_busqueda(monkeypatch):
+    import webbrowser
+
+    import tools.multimedia as mm
+
+    abiertas = []
+    monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: abiertas.append(url))
+    monkeypatch.setattr(mm, "find_youtube_playlist", lambda t: "https://www.youtube.com/watch?v=abcdefghijk&list=PLx")
+    assert "playlist" in mm.reproducir_youtube("Milo J", playlist=True)
+    monkeypatch.setattr(mm, "find_youtube_playlist", lambda t: None)
+    assert "elijas" in mm.reproducir_youtube("Milo J", playlist=True)
+    assert abiertas[0].endswith("list=PLx") and "search_query=Milo+J&sp=" in abiertas[1]
+
+
+def test_extrae_la_playlist_de_la_pagina(monkeypatch):
+    import requests
+
+    import tools.multimedia as mm
+
+    html = 'x "watchEndpoint":{"videoId":"9GCyD6HexgM","playlistId":"PLQrCjqpo8BVQ2Rw"} y'
+    monkeypatch.setattr(requests, "get", lambda *a, **k: type("R", (), {"text": html, "raise_for_status": lambda s: None})())
+    assert mm.find_youtube_playlist("Milo J") == "https://www.youtube.com/watch?v=9GCyD6HexgM&list=PLQrCjqpo8BVQ2Rw"
