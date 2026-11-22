@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>JotaPe</title>
+<link rel="icon" href="/favicon.ico">
 <style>
   :root {
     --bg: #f6f7f9; --panel: #ffffff; --line: #e3e6ea; --text: #1d2228; --muted: #667080;
@@ -63,7 +64,25 @@
              background: var(--bg); color: var(--text); font: inherit; }
   dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); max-width: 460px; }
   dialog::backdrop { background: rgba(0,0,0,.4); }
+  #permiso-texto { white-space: pre-wrap; overflow-wrap: anywhere; }
   dialog .acciones { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
+  .tabs button { font-size: 13px; padding: 10px 4px; }
+  .badge { background: var(--accent); color: #fff; border-radius: 9px; padding: 0 6px; font-size: 11px; margin-left: 4px; }
+  .sec { padding: 12px 10px 4px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; margin-top: 7px; flex: none; background: var(--muted); }
+  .dot.run { background: var(--accent); animation: latido 1s ease-in-out infinite; }
+  .dot.ok { background: var(--ok); } .dot.bad { background: var(--bad); }
+  @keyframes latido { 50% { opacity: .3; } }
+  .hint { color: var(--muted); font-size: 13px; padding: 2px 10px 6px; }
+  .botones { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  .botones button { padding: 2px 8px; font-size: 12px; }
+  .item.abierto { background: var(--bg); }
+  dialog.salida { width: min(900px, 92vw); max-width: none; }
+  dialog.salida pre { background: var(--code); padding: 10px; border-radius: 8px; max-height: 60vh; overflow: auto; font-size: 12.5px; white-space: pre-wrap; margin: 10px 0 0; }
+  #toasts { position: fixed; right: 16px; bottom: 80px; display: flex; flex-direction: column; gap: 8px; z-index: 10; }
+  .toast { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 8px; padding: 10px 12px;
+           max-width: 380px; box-shadow: 0 6px 20px rgba(0,0,0,.18); font-size: 14px; cursor: pointer; }
+  .toast small { color: var(--muted); display: block; }
   @media (max-width: 760px) { aside { display: none; } .msg.user { margin-left: 0; } }
 </style>
 </head>
@@ -77,7 +96,7 @@
 </header>
 <main>
   <aside>
-    <div class="tabs"><button class="active" data-tab="historial">Historial</button><button data-tab="memoria">Memoria</button></div>
+    <div class="tabs"><button class="active" data-tab="historial">Historial</button><button data-tab="memoria">Memoria</button><button data-tab="panel" title="Tareas, vigilancias y recordatorios">Panel<span class="badge" id="en-curso" hidden></span></button><button data-tab="proyectos">Proyectos</button></div>
     <input class="search" id="buscar" placeholder="Buscar en los chats…">
     <div class="list" id="lista"></div>
   </aside>
@@ -96,6 +115,13 @@
   <p id="permiso-texto"></p>
   <div class="acciones"><button id="no">No</button><button class="primary" id="si">Permitir</button></div>
 </dialog>
+<dialog id="salida" class="salida">
+  <strong id="salida-titulo"></strong>
+  <div class="meta" id="salida-estado"></div>
+  <pre id="salida-texto"></pre>
+  <div class="acciones"><button id="salida-detener">Detener</button><button class="primary" id="salida-cerrar">Cerrar</button></div>
+</dialog>
+<div id="toasts"></div>
 <script>
 const $ = (id) => document.getElementById(id);
 const H = { "Content-Type": "application/json", "X-JotaPe": "1" };
@@ -131,7 +157,112 @@ async function cargarConversacion() {
   if (!mensajes.length) return bienvenida();
   for (const m of mensajes) burbuja(m.role, m.role === "user" ? esc(m.content) : md(m.content));
 }
+// ------------------------------------------------- panel: tareas, vigilancias, recordatorios
+let avisosDesde = -1, proyectosCache = null, abierto = null, salidaId = null, salidaTimer = null;
+const nombreCarpeta = (r) => r.split(/[\\/]/).filter(Boolean).pop() || r;
+function item(html, onclick, onX, xTitulo) {
+  const el = document.createElement("div"); el.className = "item";
+  el.innerHTML = html + (onX ? `<button class="x" title="${xTitulo}">✕</button>` : "");
+  if (onX) el.querySelector(".x").onclick = (ev) => { ev.stopPropagation(); onX(); };
+  if (onclick) el.onclick = onclick;
+  return el;
+}
+function seccion(lista, titulo, vacio) {
+  const s = document.createElement("div"); s.className = "sec"; s.textContent = titulo; lista.appendChild(s);
+  if (vacio) { const h = document.createElement("div"); h.className = "hint"; h.textContent = vacio; lista.appendChild(h); }
+}
+function toast(a) {
+  const t = document.createElement("div"); t.className = "toast";
+  t.innerHTML = `<small>${esc(a.titulo)} · ${esc(a.hora)}</small>${esc(a.mensaje)}`;
+  t.onclick = () => t.remove(); $("toasts").appendChild(t);
+  setTimeout(() => t.remove(), 12000);
+}
+async function refrescarPanel() {
+  let d;
+  try { d = await (await fetch(`/api/panel?avisos_desde=${Math.max(avisosDesde, 0)}`)).json(); } catch (e) { return; }
+  for (const a of d.avisos) { if (avisosDesde >= 0) toast(a); }
+  avisosDesde = Math.max(avisosDesde, 0, ...d.avisos.map((a) => a.id));
+  const n = d.tareas.filter((t) => t.activa).length;
+  $("en-curso").hidden = !n; $("en-curso").textContent = n;
+  if (tab === "panel") pintarPanel(d);
+}
+function pintarPanel(d) {
+  const lista = $("lista"); lista.innerHTML = "";
+  seccion(lista, `Tareas (${d.tareas.length})`, d.tareas.length ? "" : "Ninguna. Prueba: «ejecuta git status en prpyecto IA».");
+  for (const t of d.tareas) {
+    const clase = t.activa ? "run" : t.ok ? "ok" : "bad";
+    lista.appendChild(item(`<span class="dot ${clase}"></span><div class="t"><b>${esc(t.comando)}</b><small>[${t.id}] ${esc(t.estado)} · ${esc(nombreCarpeta(t.carpeta))}</small></div>`,
+                           () => abrirSalida(t.id)));
+  }
+  seccion(lista, `Vigilancias (${d.vigilancias.length})`, d.vigilancias.length ? "" : "Ninguna. Prueba: «vigila Descargas y avísame de los PDF».");
+  for (const v of d.vigilancias) {
+    lista.appendChild(item(`<span class="dot ${v.tipo === "comando" ? "run" : "ok"}"></span><div class="t"><b>${esc(v.descripcion)}</b><small>${esc(v.ultima || "sin novedades")}</small></div>`,
+      null, async () => { if (!confirm("¿Quitar esta vigilancia?")) return; await fetch(`/api/vigilancias/${v.id}`, { method: "DELETE", headers: H }); refrescarPanel(); }, "Quitar"));
+  }
+  seccion(lista, `Recordatorios (${d.recordatorios.length})`, d.recordatorios.length ? "" : "Ninguno. Prueba: «recuérdame cada lunes a las 9 la junta».");
+  for (const r of d.recordatorios) {
+    lista.appendChild(item(`<div class="t"><b>${esc(r.texto)}</b><small>${r.repite ? "🔁 " : ""}${esc(r.descripcion)}</small></div>`,
+      null, async () => { if (!confirm("¿Borrar este recordatorio?")) return; await fetch(`/api/recordatorios/${r.id}`, { method: "DELETE", headers: H }); refrescarPanel(); }, "Borrar"));
+  }
+}
+async function abrirSalida(id) {
+  salidaId = id; $("salida").showModal();
+  const pintar = async () => {
+    const r = await (await fetch(`/api/tareas/${id}`)).json();
+    if (!r.ok) { $("salida-texto").textContent = r.error; return; }
+    const pre = $("salida-texto"), abajo = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 30;
+    $("salida-titulo").textContent = `Tarea ${r.id}: ${r.comando}`;
+    $("salida-estado").textContent = `${r.estado} · ${r.carpeta}`;
+    pre.textContent = r.salida || "(sin salida todavía)";
+    if (abajo) pre.scrollTop = pre.scrollHeight;
+    $("salida-detener").disabled = !r.activa;
+    if (!r.activa) clearInterval(salidaTimer);
+  };
+  clearInterval(salidaTimer); await pintar(); salidaTimer = setInterval(pintar, 1000);
+}
+function cerrarSalida() { clearInterval(salidaTimer); salidaId = null; $("salida").close(); }
+$("salida-cerrar").onclick = cerrarSalida;
+$("salida").oncancel = (e) => { e.preventDefault(); cerrarSalida(); };
+$("salida-detener").onclick = async () => {
+  if (!confirm("¿Detener esta tarea (y los programas que abrió)?")) return;
+  await fetch(`/api/tareas/${salidaId}/detener`, { method: "POST", headers: H }); refrescarPanel();
+};
+
+// ------------------------------------------------------------------ proyectos
+const ETIQUETAS = { instalar: "Instalar", compilar: "Compilar", ejecutar: "Ejecutar", probar: "Probar" };
+async function pintarProyectos() {
+  if (!proyectosCache) { $("lista").innerHTML = '<div class="empty">Buscando proyectos…</div>'; proyectosCache = await (await fetch("/api/proyectos")).json(); }
+  const q = $("buscar").value.trim().toLowerCase();
+  const datos = proyectosCache.filter((p) => !q || (p.nombre + " " + p.ruta + " " + p.tipos.join(" ")).toLowerCase().includes(q));
+  const lista = $("lista"); lista.innerHTML = "";
+  if (!datos.length) { lista.innerHTML = '<div class="empty">Sin proyectos que coincidan.</div>'; return; }
+  for (const p of datos) {
+    const sub = `${p.tipos.join(", ") || "carpeta"}${p.rama ? " · " + p.rama : ""} · ${p.ruta.split(/[\\/]/).slice(-2, -1)[0] || ""}`;
+    const el = item(`<div class="t"><b>${esc(p.nombre)}</b><small>${esc(sub)}</small>${p.descripcion ? `<small>${esc(p.descripcion)}</small>` : ""}<div class="botones" hidden></div></div>`,
+                    () => { abierto = abierto === p.ruta ? null : p.ruta; pintarProyectos(); });
+    if (abierto === p.ruta) {
+      el.classList.add("abierto");
+      const b = el.querySelector(".botones"); b.hidden = false;
+      const boton = (txt, titulo, fn) => { const x = document.createElement("button"); x.textContent = txt; x.title = titulo; x.onclick = (ev) => { ev.stopPropagation(); fn(); }; b.appendChild(x); };
+      const abrir = async (app) => {
+        const r = await (await fetch("/api/proyectos/abrir", { method: "POST", headers: H, body: JSON.stringify({ ruta: p.ruta, app }) })).json();
+        toast({ titulo: "Proyectos", hora: new Date().toTimeString().slice(0, 5), mensaje: r.ok ? `${p.nombre} abierto en ${r.abierto_en}` : r.error });
+      };
+      boton("📂 Carpeta", "Abrir en el Explorador", () => abrir(""));
+      boton("VS Code", "Abrir en Visual Studio Code", () => abrir("Visual Studio Code"));
+      for (const clave of Object.keys(ETIQUETAS).filter((k) => p.comandos[k])) {
+        const cmd = p.comandos[clave];
+        boton(ETIQUETAS[clave], cmd, () => enviar(`Ejecuta en la carpeta "${p.ruta}" el comando: ${cmd}`));
+      }
+    }
+    lista.appendChild(el);
+  }
+}
+
 async function cargarLista() {
+  $("buscar").hidden = tab === "panel";
+  if (tab === "panel") return refrescarPanel();
+  if (tab === "proyectos") return pintarProyectos();
   const q = $("buscar").value.trim();
   const url = tab === "historial" ? `/api/historial?q=${encodeURIComponent(q)}` : "/api/memoria";
   let datos = await (await fetch(url)).json();
@@ -257,10 +388,13 @@ $("nuevo").onclick = async () => {
 $("buscar").oninput = () => cargarLista();
 document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
   document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("active", x === b));
-  tab = b.dataset.tab; $("buscar").placeholder = tab === "historial" ? "Buscar en los chats…" : "Buscar en la memoria…";
+  tab = b.dataset.tab;
+  $("buscar").placeholder = { historial: "Buscar en los chats…", memoria: "Buscar en la memoria…", proyectos: "Buscar proyecto…" }[tab] || "";
+  if (tab === "proyectos") proyectosCache = null;  // se vuelven a buscar al abrir la pestaña
   cargarLista();
 });
-estado(); cargarConversacion(); cargarLista();
+estado(); cargarConversacion(); cargarLista(); refrescarPanel();
+setInterval(refrescarPanel, 3000);  // avisos, tareas en curso y, si está abierto, el panel
 </script>
 </body>
 </html>

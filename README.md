@@ -17,8 +17,9 @@ venv\Scripts\python descargar_modelos.py   # voz: Whisper small + base y voz Pip
 ## Uso
 
 ```bash
+venv\Scripts\pythonw main.py --app      # app de escritorio (o el acceso «JotaPe» del escritorio)
 venv\Scripts\pythonw JotaPe.pyw          # segundo plano, por voz (sin ventana)
-venv\Scripts\python main.py --web        # interfaz web en el navegador
+venv\Scripts\python main.py --web        # la misma interfaz, en el navegador
 venv\Scripts\python main.py              # consola
 venv\Scripts\python main.py --voz        # consola en manos libres
 venv\Scripts\python main.py --diagnostico
@@ -47,6 +48,8 @@ En la consola, `/ayuda` lista todos los comandos: `/voz`, `/escuchar`, `/histori
 | `core/timers.py`, `core/diagnostics.py` | Hora, fecha y temporizadores; diagnóstico del equipo |
 | `core/reminders.py`, `core/notes.py` | Recordatorios con fecha o que se repiten (y su programador) y notas rápidas |
 | `core/jobs.py`, `core/watchers.py` | Comandos y tareas en segundo plano; vigilancias de carpetas y comandos repetidos |
+| `core/projects.py` | Tus proyectos: tipo y comandos (instalar, compilar, ejecutar, probar) |
+| `core/app.py` | App de escritorio (`--app`) y accesos del escritorio y el menú Inicio |
 | `instalar.ps1`, `migrar.py`, `evaluar.py` | Instalar en un equipo, respaldo para otra PC, comparar modelos |
 | `config/settings.py` | Configuración (lee `.env`) |
 
@@ -65,13 +68,21 @@ En la consola, `/ayuda` lista todos los comandos: `/voz`, `/escuchar`, `/histori
   ```
 - **Enchufable:** una carpeta en `extensions/` con `tool.py` y `docs.md`; se recarga con `/reload` sin reiniciar.
 
-## Interfaz web
+## App de escritorio e interfaz web
 
-`python main.py --web` abre `http://127.0.0.1:8765` con:
+`main.py --app` abre JotaPe **en su propia ventana**, con su icono «JP» en la barra de tareas y sin navegador (pywebview con WebView2, el motor de Edge que ya trae Windows). `main.py --crear-accesos` pone el acceso «JotaPe» en el escritorio y en el menú Inicio, y el icono del segundo plano tiene «Abrir JotaPe (ventana)».
 
-- El chat, con la respuesta en vivo y las herramientas que usa.
-- El historial (buscar, reabrir, borrar) y la memoria (ver, olvidar) en el lateral.
-- Los permisos en un diálogo; si cierras la página a medio permiso, cuenta como «no».
+- La ventana aparece al momento («Iniciando JotaPe…») y se ajusta a tu pantalla. Si ya está abierta, se trae al frente.
+- El micrófono se permite solo a la página de JotaPe dentro de la ventana.
+- `main.py --web` abre la misma interfaz en el navegador (`http://127.0.0.1:8765`); si ya está corriendo, la app se conecta a ella.
+
+Lo que tiene la interfaz:
+
+- **Chat** con la respuesta en vivo y las herramientas que usa. Los permisos salen en un diálogo con el comando exacto; si cierras a medio permiso, cuenta como «no».
+- **Historial** (buscar, reabrir, borrar) y **Memoria** (ver, olvidar).
+- **Panel**: tareas en segundo plano (con su salida en vivo y botón para detenerlas), vigilancias y recordatorios; un número en la pestaña indica las tareas en curso.
+- **Proyectos**: tus proyectos detectados con su tipo y rama; botones para abrir la carpeta o VS Code e instalar, compilar, ejecutar o probar (pasan por el chat, que pide permiso).
+- **Avisos** dentro de la ventana cuando termina una tarea, salta una vigilancia, un recordatorio o un temporizador.
 
 **Voz en la web:**
 - **🎤:** pulsa, habla y vuelve a pulsar. El audio se transcribe en tu PC con Whisper (en la GPU, ~0,2 s) y se envía.
@@ -104,6 +115,7 @@ JotaPe conoce tus carpetas (`ALLOWED_DIRS`) y puede usar los programas del equip
 | Dices o escribes | Hace |
 | --- | --- |
 | «¿qué proyectos tengo en Programacion?», «¿qué hay en KomiNote?», «¿qué dice el README de prpyecto IA?» | Lista o lee la carpeta; entiende nombres aproximados |
+| «compila Practica1_Listas», «arranca tienda-dolores», «prueba prpyecto IA» | **Conoce tus proyectos** (`core/projects.py`): mira sus archivos (package.json, .csproj, requirements.txt, composer.json, Rojo…) y usa el comando correcto de instalar, compilar, ejecutar o probar |
 | «ejecuta git status en prpyecto IA», «haz dotnet build en mi proyecto», «¿qué versión de node tengo?» | **Ejecuta el comando**: SIEMPRE te muestra el comando exacto y la carpeta y pide permiso |
 | «ejecuta npm install en … » (tarda) | Espera hasta 60 s (o lo que digas, máx. 5 min). Si tarda más, **sigue en segundo plano** y te avisa al terminar |
 | «¿cómo van las tareas?», «¿cómo va la tarea 2?», «detén la tarea» | Estado, última salida o detenerla (con los procesos que abrió, p. ej. un servidor) |

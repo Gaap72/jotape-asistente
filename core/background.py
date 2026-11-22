@@ -180,6 +180,15 @@ class BackgroundAssistant:
 
         os.startfile(str(LOG_FILE))  # type: ignore[attr-defined]
 
+    def _open_app(self, icon=None, item=None) -> None:
+        """La app de escritorio (core/app.py), como proceso aparte: si ya está abierta, se trae al frente."""
+        from core.app import launch_detached
+
+        try:
+            launch_detached()
+        except OSError as exc:
+            logger.warning("No se pudo abrir la app: %s", exc)
+
     def _quit(self, icon=None, item=None) -> None:
         self.salir.set()
         self.stop_escucha.set()
@@ -195,6 +204,7 @@ class BackgroundAssistant:
             logger.warning("pystray no está instalado: sin icono en la bandeja.")
             return
         menu = pystray.Menu(
+            pystray.MenuItem("Abrir JotaPe (ventana)", self._open_app),
             pystray.MenuItem(lambda item: "Reanudar escucha" if self.pausa.is_set() else "Pausar escucha", self._toggle_pause, default=True),
             pystray.MenuItem("Abrir registro", self._open_log),
             pystray.MenuItem("Salir", self._quit),

@@ -160,7 +160,7 @@ def test_grupos_opcionales_de_herramientas(agente, texto, incluye_github, incluy
     assert {"recordar", "olvidar", "buscar_memoria"} <= nombres  # la memoria va siempre
     assert "buscar_historial" not in nombres  # solo si se mencionan chats anteriores
     assert "abrir_aplicacion" not in nombres or "abre" in texto.lower()  # escritorio solo si se pide
-    assert len(agente.get_tools()) == 50
+    assert len(agente.get_tools()) == 52
 
 
 def test_la_memoria_entra_en_el_prompt_al_momento(agente):

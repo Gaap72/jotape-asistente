@@ -3,6 +3,7 @@ Punto de entrada de JotaPe (main.py): prepara el entorno y elige el modo.
 
     python main.py                 consola (cli/)
     python main.py --voz           consola en manos libres
+    python main.py --app           app de escritorio: su propia ventana (core/app.py)
     python main.py --web           interfaz web en el navegador (web/)
     python main.py --fondo         segundo plano con icono (igual que JotaPe.pyw, con consola)
     python main.py --diagnostico   revisa que todo esté listo en este equipo
@@ -35,6 +36,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="JotaPe: asistente de IA local con voz, memoria y escritorio.")
     parser.add_argument("--voz", action="store_true",
                         help=f"Consola en manos libres: se activa diciendo «{settings.voice_wake_word}».")
+    parser.add_argument("--app", action="store_true", help="App de escritorio: JotaPe en su propia ventana (sin navegador).")
+    parser.add_argument("--crear-accesos", action="store_true", help="Crea los accesos «JotaPe» en el escritorio y el menú Inicio.")
     parser.add_argument("--web", action="store_true", help="Interfaz web local en el navegador (http://127.0.0.1:8765).")
     parser.add_argument("--no-abrir", action="store_true", help="Con --web: no abrir el navegador automáticamente.")
     parser.add_argument("--fondo", action="store_true",
@@ -54,7 +57,7 @@ def main(argv=None) -> None:
     from core.logging_setup import setup_logging
 
     ruta_log = setup_logging()
-    modo = ("diagnóstico" if args.diagnostico else "segundo plano" if args.fondo else "web" if args.web
+    modo = ("app" if args.app else "diagnóstico" if args.diagnostico else "segundo plano" if args.fondo else "web" if args.web
             else "consola (voz)" if args.voz else "consola")
     logging.getLogger(__name__).info("=== Inicio (%s) ===", modo)
     print(f"📝 Log: {ruta_log}")
@@ -68,6 +71,16 @@ def main(argv=None) -> None:
 
         print(f"🎧 JotaPe en segundo plano: di «{settings.voice_wake_word}» o «JP». Icono junto al reloj para pausar o salir.")
         sys.exit(run_background())
+    if args.crear_accesos:
+        from core.app import create_shortcuts
+
+        for ruta in create_shortcuts():
+            print(f"✅ Acceso creado: {ruta}")
+        return
+    if args.app:
+        from core.app import run_app
+
+        sys.exit(run_app())
     if args.web:
         from web.server import run_web
 

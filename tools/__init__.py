@@ -36,6 +36,7 @@ from .reminders import borrar_recordatorio, crear_recordatorio, ver_recordatorio
 from .routines import ejecutar_rutina, listar_rutinas
 from .timers import cancelar_temporizadores, poner_temporizador, ver_temporizadores
 from .watchers import quitar_vigilancia, repetir_comando, ver_vigilancias, vigilar_carpeta
+from .projects import info_proyecto, ver_proyectos
 from .history import buscar_historial
 from .memory import (
     recordar,

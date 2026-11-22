@@ -15,6 +15,7 @@ import logging
 import queue
 import threading
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -203,6 +204,10 @@ def create_app(session: Optional[WebSession] = None) -> Flask:
     def index():
         return send_from_directory(STATIC_DIR, "index.html")
 
+    @app.get("/favicon.ico")
+    def favicon():
+        return send_from_directory(STATIC_DIR, "jotape.ico")
+
     @app.get("/static/<path:nombre>")
     def estaticos(nombre: str):
         return send_from_directory(STATIC_DIR, nombre)
@@ -309,13 +314,119 @@ def create_app(session: Optional[WebSession] = None) -> Flask:
     def olvidar(entrada_id: int):
         return jsonify({"ok": get_memory().remove(entrada_id) is not None})
 
+    # ---------------------------------------------------------------- panel
+    @app.get("/api/panel")
+    def panel():
+        """Lo que JotaPe hace por su cuenta: tareas, vigilancias, recordatorios y avisos recientes."""
+        from core import jobs, reminders, watchers
+
+        desde = request.args.get("avisos_desde", type=int, default=0)
+        return jsonify({
+            "tareas": [{"id": t.id, "comando": t.comando, "carpeta": t.carpeta, "estado": t.estado(), "activa": t.activa,
+                        "ok": t.codigo == 0} for t in reversed(jobs.list_jobs())],
+            "vigilancias": [{"id": v.id, "tipo": v.tipo, "descripcion": v.descripcion(), "ultima": v.ultima}
+                            for v in watchers.all_watches()],
+            "recordatorios": [{"id": r.id, "cuando": r.cuando, "descripcion": r.descripcion(), "texto": r.texto,
+                               "repite": bool(r.repetir)} for r in reminders.pending()],
+            "avisos": [a for a in list(NOTICES) if a["id"] > desde],
+        })
+
+    @app.get("/api/tareas/<int:ident>")
+    def tarea(ident: int):
+        from core import jobs
+
+        try:
+            t = jobs.get_job(ident)
+        except LookupError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 404
+        return jsonify({"ok": True, "id": t.id, "comando": t.comando, "carpeta": t.carpeta, "estado": t.estado(),
+                        "activa": t.activa, "salida": jobs.read_output(t, 20000)})
+
+    @app.post("/api/tareas/<int:ident>/detener")
+    def detener(ident: int):
+        from core import jobs
+
+        try:
+            return jsonify({"ok": True, "estado": jobs.stop_job(ident).estado()})
+        except LookupError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 404
+
+    @app.delete("/api/vigilancias/<int:ident>")
+    def quitar_vigilancia(ident: int):
+        from core import watchers
+
+        try:
+            return jsonify({"ok": True, "quitada": watchers.delete_watch(ident).descripcion()})
+        except LookupError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 404
+
+    @app.delete("/api/recordatorios/<int:ident>")
+    def borrar_recordatorio(ident: int):
+        from core import reminders
+
+        try:
+            return jsonify({"ok": True, "borrado": reminders.delete_reminder(ident).texto})
+        except LookupError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 404
+
+    @app.get("/api/proyectos")
+    def proyectos():
+        from core import projects
+
+        return jsonify([projects.as_dict(p) for p in projects.list_projects()])
+
+    @app.post("/api/proyectos/abrir")
+    def abrir_proyecto():
+        """Abre la carpeta de un proyecto (en el Explorador o en una app). Solo proyectos detectados."""
+        import os
+
+        from core import desktop, projects
+
+        datos = request.get_json(silent=True) or {}
+        ruta = str(datos.get("ruta", ""))
+        if ruta not in {p.ruta for p in projects.list_projects()}:
+            return jsonify({"ok": False, "error": "Ese proyecto no está entre los detectados."}), 400
+        try:
+            if datos.get("app"):
+                nombre, _ = desktop.open_in_app(ruta, str(datos["app"]))
+                return jsonify({"ok": True, "abierto_en": nombre})
+            os.startfile(ruta)  # type: ignore[attr-defined]
+            return jsonify({"ok": True, "abierto_en": "Explorador"})
+        except (LookupError, OSError) as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+
     return app
+
+
+# Avisos recientes (tareas terminadas, vigilancias, recordatorios, temporizadores) para que la
+# interfaz los muestre: además del aviso de Windows de siempre, salen dentro de la ventana.
+NOTICES: "deque[Dict[str, Any]]" = deque(maxlen=50)
+_notice_ids = iter(range(1, 10**9))
+
+
+def install_notice_feed() -> None:
+    """Hace que cada aviso de JotaPe quede también en NOTICES (una vez por proceso)."""
+    from datetime import datetime
+
+    from core import timers
+
+    if getattr(timers._notifier, "_jotape_feed", False):
+        return
+    original = timers._notifier
+
+    def avisar(titulo: str, mensaje: str) -> None:
+        NOTICES.append({"id": next(_notice_ids), "titulo": titulo, "mensaje": mensaje, "hora": datetime.now().strftime("%H:%M")})
+        original(titulo, mensaje)
+
+    avisar._jotape_feed = True  # type: ignore[attr-defined]
+    timers.set_notifier(avisar)
 
 
 def run_web(port: int = DEFAULT_PORT, open_browser: bool = True) -> None:
     from core.reminders import start_scheduler
 
     app = create_app()
+    install_notice_feed()
     start_scheduler()
     url = f"http://{HOST}:{port}/"
     if open_browser:

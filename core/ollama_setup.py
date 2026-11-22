@@ -63,6 +63,20 @@ def _ollama_commands() -> list:
     return comandos
 
 
+SLOW_START_TIMEOUT: float = 150.0
+
+
+def _port_open(base_url: str) -> bool:
+    import socket
+
+    url = urlparse(base_url)
+    try:
+        with socket.create_connection((url.hostname or "127.0.0.1", url.port or 11434), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
 def ensure_running(base_url: str, timeout: float = START_TIMEOUT) -> bool:
     """
     Si Ollama (local) no responde, lo abre en segundo plano y espera a que esté listo.
@@ -86,11 +100,20 @@ def ensure_running(base_url: str, timeout: float = START_TIMEOUT) -> bool:
             continue
         logger.info("Ollama estaba cerrado: arrancándolo (%s)…", comando[0])
         limite = time.monotonic() + timeout
+        lento = False
         while time.monotonic() < limite:
             if is_running(base_url):
                 logger.info("Ollama listo.")
                 return True
+            # Su puerto ya escucha pero aún no contesta (p. ej. buscando la GPU al volver de la
+            # suspensión, medido: ~2 min): se le da más tiempo en vez de lanzar otro Ollama.
+            if not lento and time.monotonic() > limite - 1 and _port_open(base_url):
+                lento = True
+                limite = time.monotonic() + SLOW_START_TIMEOUT
+                logger.info("Ollama arranca despacio: espero hasta %.0f s más.", SLOW_START_TIMEOUT)
             time.sleep(0.5)
+        if lento:
+            break
     logger.warning("Ollama no responde y no se pudo arrancar.")
     return False
 

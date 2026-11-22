@@ -22,6 +22,7 @@ OPTIONAL_MODULES = {
     "faster_whisper": "voz (entender)", "piper": "voz (hablar)", "sounddevice": "micrófono y altavoces",
     "keyboard": "atajos y escribir", "pyperclip": "portapapeles", "pystray": "icono en la bandeja",
     "pygetwindow": "ventanas", "flask": "interfaz web", "PIL": "capturas de pantalla",
+    "webview": "app de escritorio",
 }
 
 

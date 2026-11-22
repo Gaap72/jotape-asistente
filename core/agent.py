@@ -11,6 +11,7 @@ modelo -> tool_calls -> ejecución -> respuesta final, emitiendo eventos:
   {"type": "error" | "cancelled", "message": ...}
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -76,8 +77,9 @@ def folders_line() -> str:
         return ""
     lista = "; ".join(f"{r.name} = {r}" for r in rutas)
     return (f"Carpetas del usuario: {lista}. Sus proyectos están dentro de esas carpetas (sobre todo "
-            "Programacion): para verlos usa list_files con esa ruta. Para usar sus programas (git, dotnet, npm, "
-            "python…) usa ejecutar_comando, que siempre pide permiso.")
+            "Programacion): para verlos usa ver_proyectos o list_files. Para compilar, arrancar o probar un proyecto, "
+            "primero info_proyecto (te da el comando exacto) y luego ejecutar_comando en su carpeta, que siempre "
+            "pide permiso.")
 
 
 def label_external(tool_name: str, result: Dict[str, Any]) -> Dict[str, Any]:
@@ -103,6 +105,10 @@ OPTIONAL_TOOL_GROUPS: Dict[str, re.Pattern[str]] = {
     "tools.commands": re.compile(
         r"comando|ejecut|\bcorre\b|terminal|consola|\bcmd\b|powershell|\bgit\b|npm|node|dotnet|\bpip\b|python|pytest"
         r"|compila|build|instala|servidor|\btareas?\b|det[eé]n|c[oó]mo va|status|estado del",
+        re.IGNORECASE,
+    ),
+    "tools.projects": re.compile(
+        r"proyecto|compil|build|arranca|ejecut|corre|inicia|instala|depend|prueba|test|servidor|deploy|despliega",
         re.IGNORECASE,
     ),
     "tools.watchers": re.compile(
@@ -153,11 +159,14 @@ class Agent:
     ) -> None:
         self.base_url: str = settings.base_url
         self.model: str = model or settings.model
+        # Si Ollama no estaba listo al crear el agente, la variante con más contexto se prepara
+        # en el primer mensaje (si no, se quedaría el modelo base, que recuerda menos).
+        self._modelo_pendiente: bool = False
         if ollama_setup.is_ollama(self.base_url):
-            if settings.ollama_autostart:
-                ollama_setup.ensure_running(self.base_url)
+            listo = ollama_setup.ensure_running(self.base_url) if settings.ollama_autostart else True
             if settings.ollama_auto_ctx:
                 self.model = ollama_setup.prepare_model(self.base_url, self.model, settings.context_window_size)
+                self._modelo_pendiente = not listo
             ollama_setup.warm_up(self.base_url, self.model, settings.keep_alive)
 
         self.client = AsyncOpenAI(api_key=settings.api_key or "ollama", base_url=self.base_url)
@@ -331,6 +340,11 @@ class Agent:
     async def run(self, user_input: str) -> AsyncGenerator[Dict[str, Any], None]:
         """Ejecuta un turno y, pase lo que pase (respuesta, error o cancelación), lo guarda en el historial."""
         get_history().active_session = self.session_id
+        if self._modelo_pendiente and ollama_setup.is_running(self.base_url):
+            self._modelo_pendiente = False
+            loop = asyncio.get_running_loop()
+            self.model = await loop.run_in_executor(
+                None, ollama_setup.prepare_model, self.base_url, self.model, settings.context_window_size)
         try:
             async for evento in self._run_turn(user_input):
                 yield evento
