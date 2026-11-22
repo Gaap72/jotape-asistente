@@ -375,6 +375,10 @@ async function enviar(texto) {
           $("permiso").showModal();
         } else if (e.type === "error") {
           burbuja("error", esc(e.message));
+        } else if (e.type === "retry") {
+          // JotaPe se corrige solo: se retira lo que había dicho (p. ej. «no puedo») y lo vuelve a intentar.
+          if (e.descartar && actual) actual.remove();
+          actual = null; burbuja("tool", "🔁 " + esc(e.message));
         } else if (e.type === "cancelled") {
           burbuja("tool", "⚠ Cancelado");
         } else if (e.type === "status") {

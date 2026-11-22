@@ -75,3 +75,6 @@ def no_ollama(monkeypatch):
     """Evita que el agente contacte con Ollama al crearse."""
     monkeypatch.setattr(settings, "base_url", "http://modelo-falso.invalid/v1")
     monkeypatch.setattr(settings, "ollama_auto_ctx", False)
+    # El enrutador hace una llamada extra al modelo: los tests con modelo simulado no la esperan
+    # (test_enrutador.py lo prueba aparte).
+    monkeypatch.setattr(settings, "tool_router", False)

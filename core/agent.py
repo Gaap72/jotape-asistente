@@ -17,7 +17,8 @@ import logging
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any, AsyncGenerator, Dict, List, Optional
+from collections import deque
+from typing import Any, AsyncGenerator, Dict, Iterable, List, Optional
 
 from openai import AsyncOpenAI
 
@@ -41,6 +42,9 @@ DEFAULT_BASE_SYSTEM_PROMPT: str = (
     "conocimiento o de programación, responde directamente sin llamar a ninguna herramienta.\n"
     "Cuando uses una herramienta, basa tu respuesta en su resultado y respeta sus "
     "reglas operativas documentadas.\n"
+    "Peticiones vagas, coloquiales o con faltas («ponme algo de…», «necesito el…», «qué le moví a…»): "
+    "interpreta la intención más probable y actúa con la herramienta adecuada. Si de verdad falta un dato, haz "
+    "UNA pregunta concreta. Nunca digas que no puedes hacer algo si tienes una herramienta para ello.\n"
     "Memoria: si el usuario pide que recuerdes algo, o comparte un dato duradero sobre sí "
     "mismo (preferencias, rutas, proyectos, cómo quiere que trabajes), guárdalo con "
     "'recordar'. Usa lo que recuerdas para personalizar tus respuestas sin que te lo repita.\n"
@@ -97,6 +101,20 @@ def forced_command(texto: str) -> Optional[Dict[str, str]]:
     if len(carpeta.split()) > 6:
         return None
     return {"comando": comando, "carpeta": carpeta}
+
+
+def should_retry(respuesta: str) -> bool:
+    """¿La respuesta sin herramienta merece reintento? Sí, salvo que sea una pregunta para aclarar algo."""
+    texto = respuesta.strip()
+    if REFUSAL_RE.search(texto):
+        return True
+    return not texto.endswith("?")  # «¿Qué proyecto quieres compilar?» es legítimo: no se insiste
+
+
+def tool_router_short(tool_def: Dict[str, Any]) -> str:
+    from core.tool_router import short_description
+
+    return short_description(tool_def["function"].get("description", ""), 80)
 
 
 def folders_line() -> str:
@@ -156,6 +174,13 @@ OPTIONAL_TOOL_GROUPS: Dict[str, re.Pattern[str]] = {
     ),
 }
 RECENT_USER_MESSAGES_FOR_TOOLS: int = 2
+STICKY_TURNS: int = 2  # turnos en los que siguen ofreciéndose las herramientas ya usadas
+# Respuestas sin herramienta que merecen un reintento cuando el enrutador vio que hacía falta una.
+REFUSAL_RE = re.compile(
+    r"no (?:puedo|podr[ée]|soy capaz|tengo (?:acceso|la capacidad|forma|permiso|manera)|me es posible|es posible|"
+    r"est[áa] (?:a mi alcance|dentro de mis)|cuento con)|como (?:modelo|asistente|ia)\b|lo siento",
+    re.IGNORECASE,
+)
 SCREEN_RE = re.compile(
     r"(qu[eé] (dice|pone|hay en|aparece en|sale en) (la|mi) pantalla|lee (la|mi) pantalla|mira (la|mi) pantalla"
     r"|qu[eé] (error|mensaje|aviso) (me )?(sale|aparece|tengo)|qu[eé] (ves|estoy viendo) en (la )?pantalla)",
@@ -202,7 +227,12 @@ class Agent:
                 self._modelo_pendiente = not listo
             ollama_setup.warm_up(self.base_url, self.model, settings.keep_alive)
 
-        self.client = AsyncOpenAI(api_key=settings.api_key or "ollama", base_url=self.base_url)
+        # Límite por llamada: si el modelo se cuelga (medido una vez: 263 s sin respuesta), se avisa en vez de
+        # esperar los 10 min por defecto. «read» es el máximo SIN recibir nada (al cargar el modelo, ~10 s).
+        import httpx
+
+        self.client = AsyncOpenAI(api_key=settings.api_key or "ollama", base_url=self.base_url,
+                                  timeout=httpx.Timeout(connect=10.0, read=90.0, write=30.0, pool=10.0), max_retries=1)
         self.max_iterations: int = max_iterations
         self.base_prompt: str = system_prompt.strip() or DEFAULT_BASE_SYSTEM_PROMPT
 
@@ -213,6 +243,9 @@ class Agent:
         self._cancelled: bool = False
         self.session_id: str = new_session_id()
         self._nota_turno: Optional[str] = None  # contexto solo para el turno en curso
+        # Herramientas usadas en los últimos turnos: siguen disponibles para «ahora otra», «ciérralo»…
+        self._recent_tools: "deque[set]" = deque(maxlen=STICKY_TURNS)
+        self._forzadas_turno: List[str] = []
         self.reload_extensions()
 
     # ------------------------------------------------------------------ setup
@@ -272,6 +305,32 @@ class Agent:
         for ext_def in self.load_report.tools_definitions:
             combinadas[ext_def["function"]["name"]] = ext_def
         return list(combinadas.values())
+
+    def tools_by_name(self, nombres: Iterable[str]) -> List[Dict[str, Any]]:
+        """Esquemas de las herramientas pedidas (registro o extensiones), en el mismo orden."""
+        todas = {t["function"]["name"]: t for t in self.get_tools()}
+        return [todas[n] for n in nombres if n in todas]
+
+    def _contexto_reciente(self, max_chars: int = 300) -> str:
+        """Lo último que se habló (para que el enrutador entienda «ahora otra», «ciérralo»…)."""
+        partes = []
+        for m in self.context.get_history()[-6:-1]:
+            if m["role"] in ("user", "assistant") and (m.get("content") or "").strip():
+                partes.append(f"{'Usuario' if m['role'] == 'user' else 'JotaPe'}: {m['content'].strip()[:max_chars]}")
+            elif m["role"] == "assistant" and m.get("tool_calls"):
+                partes.append("JotaPe usó: " + ", ".join(tc["function"]["name"] for tc in m["tool_calls"]))
+        return "\n".join(partes[-4:])
+
+    async def _route(self, user_input: str) -> List[Any]:
+        """Llamadas que propone el enrutador (o, si falla, herramientas por palabras parecidas)."""
+        from core import tool_router
+
+        todas = self.get_tools()
+        ruta = await tool_router.route(self.client, self.model, todas, user_input, self._contexto_reciente(),
+                                       settings.keep_alive if ollama_setup.is_ollama(self.base_url) else None)
+        if ruta is None:
+            ruta = tool_router.lexical_route(user_input, todas)
+        return ruta
 
     def _texto_reciente_usuario(self) -> str:
         mensajes = [m["content"] for m in self.context.get_history() if m["role"] == "user"]
@@ -388,9 +447,13 @@ class Agent:
 
     async def _run_turn(self, user_input: str) -> AsyncGenerator[Dict[str, Any], None]:
         self._cancelled = False
+        self._forzadas_turno = []
         logger.info("USUARIO: %s", user_input[:500])
         self.context.add_user_message(user_input)
         tools = self.get_tools(self._texto_reciente_usuario())
+        # Las que se usaron en los últimos turnos siguen a mano («ahora otra de Milo J», «ciérralo»).
+        recientes = [n for usadas in self._recent_tools for n in usadas]
+        tools += [t for t in self.tools_by_name(dict.fromkeys(recientes)) if t not in tools]
 
         # Pregunta sobre chats anteriores: se busca aquí y se da el resultado en el prompt.
         # Sin herramientas en este turno, el modelo no se distrae ni contradice lo encontrado.
@@ -441,6 +504,18 @@ class Agent:
         if orden is not None:
             async for evento in self._forced_tool_call("ejecutar_comando", orden):
                 yield evento
+        elif musica is None:
+            # «Arranca la tienda», «compila la práctica de listas», «corre las pruebas de jotape»: el comando
+            # del proyecto (core/projects.py), siempre con permiso. El enrutador a veces dudaba aquí.
+            from core.projects import project_action
+
+            accion = project_action(user_input)
+            if accion is not None:
+                proyecto, que = accion
+                async for evento in self._forced_tool_call(
+                    "ejecutar_comando", {"comando": proyecto.comandos[que], "carpeta": proyecto.ruta}
+                ):
+                    yield evento
 
         # «Quita todas las vigilancias»: en la prueba real el modelo dijo «eliminadas» sin hacerlo.
         if WATCHES_CLEAR_RE.match(user_input.strip()):
@@ -452,6 +527,23 @@ class Agent:
             async for evento in self._forced_tool_call("recordar", {"texto": dato.group("dato").strip(" .")}):
                 yield evento
 
+        # Enrutador: el modelo elige del catálogo completo las herramientas que hacen falta, aunque la
+        # petición sea vaga («ponme algo de Milo J»). Se añaden a las disponibles para este turno.
+        ruta: List[str] = []
+        if settings.tool_router and not self._forzadas_turno and not self._nota_turno:
+            llamadas = await self._route(user_input)
+            ruta = [l.nombre for l in llamadas]
+            tools += [t for t in self.tools_by_name(ruta) if t not in tools]
+            self.context.set_extra_tokens(self.context.count_tokens(json.dumps(tools, ensure_ascii=False)))
+            # Las seguras que vienen con sus datos se ejecutan ya (el modelo solo tendrá que contestar con el
+            # resultado). Medido: el modelo pequeño a veces tenía la herramienta y aun así no la usaba.
+            for llamada in llamadas:
+                if llamada.autorun:
+                    async for evento in self._forced_tool_call(llamada.nombre, llamada.argumentos):
+                        yield evento
+        usadas_turno: List[str] = list(self._forzadas_turno)
+        reintentado = False
+
         for _ in range(self.max_iterations):
             if self._cancelled:
                 yield {"type": "cancelled", "message": "Ejecución cancelada por el usuario."}
@@ -460,11 +552,17 @@ class Agent:
             # La memoria puede cambiar a mitad de turno (recordar/olvidar): se refresca el prompt.
             self.context.set_system_prompt(self.get_system_prompt())
 
+            # Si el enrutador pidió una herramienta y aún no se ha usado ninguna, el texto se retiene hasta
+            # saber si hay que reintentar (así no aparece un «no puedo» que luego se corrige).
+            retener = bool(ruta) and not usadas_turno and not reintentado
+            retenidos: List[Dict[str, Any]] = []
             resultado: Dict[str, Any] = {}
             try:
                 async for evento in self._llamar_modelo(tools):
                     if evento["type"] == "_done":
                         resultado = evento
+                    elif retener and evento["type"] == "delta":
+                        retenidos.append(evento)
                     else:
                         yield evento
             except Exception as exc:
@@ -484,12 +582,46 @@ class Agent:
                 yield {"type": "cancelled", "message": "Ejecución cancelada por el usuario."}
                 return
 
+            if not tool_calls and retener and should_retry(content):
+                # Red de seguridad: hacía falta una herramienta y el modelo contestó sin usarla («no puedo»,
+                # o una respuesta de texto). Se reintenta UNA vez diciéndole cuál usar.
+                reintentado = True
+                logger.info("Reintento: el modelo no usó %s y respondió %r", ruta, content[:120])
+                guia = "; ".join(f"{t['function']['name']} ({tool_router_short(t)})" for t in self.tools_by_name(ruta))
+                self._nota_turno = ((self._nota_turno + "\n\n") if self._nota_turno else "") + (
+                    f"PARA ESTA PETICIÓN tienes estas herramientas: {guia}. Úsalas ahora para cumplirla; interpreta la "
+                    "petición aunque sea vaga. No digas que no puedes ni des solo consejos.")
+                yield {"type": "retry", "message": f"Reintentando con: {', '.join(ruta)}"}
+                continue
+            if (not tool_calls and not reintentado and not usadas_turno and settings.tool_router
+                    and not self._forzadas_turno and REFUSAL_RE.search(content)):
+                # Segunda oportunidad: el enrutador no vio herramienta y el modelo dijo «no puedo». Se le
+                # vuelve a preguntar al enrutador sabiendo eso; si encuentra alguna, se reintenta con ella.
+                otra = await self._route(f"{user_input}\n(Ojo: sin herramientas el asistente contestó que no "
+                                         "puede. Elige la herramienta que sirva, si existe alguna.)")
+                if otra:
+                    reintentado = True
+                    ruta = [l.nombre for l in otra]
+                    tools += [t for t in self.tools_by_name(ruta) if t not in tools]
+                    logger.info("Reintento tras «no puedo»: %s", ruta)
+                    yield {"type": "retry", "message": f"Reintentando con: {', '.join(ruta)}", "descartar": not retener}
+                    for llamada in otra:
+                        if llamada.autorun:
+                            async for evento in self._forced_tool_call(llamada.nombre, llamada.argumentos):
+                                yield evento
+                    usadas_turno += list(self._forzadas_turno)
+                    continue
+            for evento in retenidos:  # no hubo reintento: se muestra lo que se había retenido
+                yield evento
+
             if not tool_calls:
                 logger.info("AGENTE: %s", content[:500])
                 self.context.add_assistant_message(content)
+                self._recent_tools.append(set(usadas_turno))
                 yield {"type": "final", "message": content}
                 return
 
+            usadas_turno += [tc["function"]["name"] for tc in tool_calls]
             self.context.add_assistant_message(content, tool_calls)
 
             for tc in tool_calls:
@@ -518,6 +650,7 @@ class Agent:
     async def _forced_tool_call(self, nombre: str, args: Dict[str, Any]) -> AsyncGenerator[Dict[str, Any], None]:
         """Ejecuta una herramienta como si el modelo la hubiera pedido (queda en el historial igual)."""
         call_id = f"auto_{nombre}"
+        self._forzadas_turno.append(nombre)
         llamada = {"id": call_id, "type": "function", "function": {"name": nombre, "arguments": json.dumps(args, ensure_ascii=False)}}
         self.context.add_assistant_message("", [llamada])
         yield {"type": "tool_call", "tool": nombre, "arguments": args}

@@ -312,6 +312,26 @@ El respaldo incluye tu memoria, tu historial y tu `.env`: guárdalo en un lugar 
 
 Además, las herramientas de listar y buscar devuelven el **total ya contado**, porque los modelos pequeños cuentan mal. Y hay órdenes que no pasan por el modelo: la hora, la fecha, los **temporizadores** («pon un temporizador de 10 minutos», «¿cuánto falta?», «cancela el temporizador») y «¿qué dice la pantalla?», que siempre lee la pantalla.
 
+## Peticiones vagas
+
+JotaPe entiende peticiones coloquiales, con faltas o que siguen la conversación («ponme algo de Milo J», «necesito el vs code», «qué le moví a jotape», «guárdame una copia», «ahora otra», «ciérralo»). Antes fallaban porque el modelo solo veía las herramientas cuyas palabras clave aparecían en el mensaje, y sin herramienta contestaba «no puedo».
+
+1. **Enrutador** (`core/tool_router.py`): antes de responder, el modelo mira un catálogo corto de *todas* las herramientas (nombre, parámetros y una línea) y propone las llamadas con sus datos. Tarda ~0,4 s. Las seguras (consultar, leer, abrir, poner música…) se ejecutan ya; las que cambian algo solo se ofrecen y siguen pidiendo permiso.
+2. **Red de seguridad:** si hacía falta una herramienta y el modelo contesta sin usarla (o dice «no puedo»), se reintenta una vez indicándole cuál usar; el «no puedo» no llega a mostrarse. Si el enrutador no vio herramienta y el modelo dice «no puedo», se le vuelve a preguntar al enrutador.
+3. **Seguir el hilo:** las herramientas usadas en los dos últimos turnos siguen disponibles, y el enrutador ve lo último que se habló.
+4. **Órdenes que no dependen del modelo:** música, «ejecuta X en Y», «arranca / compila / prueba / instala <proyecto>» (busca el proyecto y usa su comando, con permiso), recordatorios, notas y memoria.
+5. **Límite de espera:** si el modelo no contesta en 90 s, se avisa en vez de quedarse colgado.
+
+`python evaluar_vagas.py` lo mide sin ejecutar nada de verdad (intercepta las herramientas); `--nuevas` usa frases que no se usaron para ajustar el enrutador. Con qwen3:4b-instruct:
+
+| Banco | Sin enrutador | Con enrutador |
+| --- | --- | --- |
+| Frases vagas (35) | 19 bien · 4 «no puedo» | 34 bien · 0 «no puedo» |
+| Frases nuevas (19) | 11 bien · 4 «no puedo» | 18 bien · 0 «no puedo» |
+| Tiempo medio | 3,0 s | 3,3 s |
+
+`TOOL_ROUTER=false` en `.env` vuelve al sistema de palabras clave.
+
 ## Licencia
 
 Software privado. Todos los derechos reservados (ver `LICENSE`): nadie más que su autor puede usarlo, copiarlo, descargarlo ni modificarlo.

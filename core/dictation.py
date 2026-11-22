@@ -242,6 +242,12 @@ def parse_intent(orden: str) -> Optional[VoiceIntent]:
     # «ejecuta git status / npm run dev / el comando …» es un comando: lo hace el agente (pide permiso).
     if m and COMMAND_LIKE_RE.match(normalize(m.group("app"))):
         return None
+    # «inicia mi juego», «lanza la tienda»: arrancar un proyecto, no abrir una app (lo hace el agente, con permiso).
+    if m:
+        from core.projects import project_action
+
+        if project_action(orden) is not None:
+            return None
     # Solo nombres cortos: «abre la carpeta de descargas y dime…» es tarea del agente.
     if m and len(m.group("app").split()) <= 5 and " y " not in f" {m.group('app')} ":
         objetivo = m.group("app").strip()

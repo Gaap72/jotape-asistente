@@ -11,7 +11,7 @@ import logging
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from config.settings import settings
 
@@ -219,13 +219,21 @@ def find_project(consulta: str) -> Project:
     else:
         # Primero entre los proyectos detectados (llegan más hondo que find_folder), por nombre
         # o por «carpeta padre + nombre» («KomiNote notas»).
-        q = desktop._norm(consulta)
+        q = re.sub(r"^(?:(?:el|la|los|las|mi|mis|del|de)\s+)*(?:proyecto|app|pagina|programa)?\s*(?:de\s+)?", "",
+                   desktop._norm(consulta)).strip() or desktop._norm(consulta)
         mejor, puntos = None, 0.0
         for p in list_projects():
             ruta_p = Path(p.ruta)
-            for nombre in (ruta_p.name, f"{ruta_p.parent.name} {ruta_p.name}"):
+            # También el nombre con el que se presenta en su README («JotaPe: asistente…» -> «jotape»).
+            alias = p.descripcion.split(":")[0].strip() if ":" in p.descripcion[:40] else ""
+            for nombre in (ruta_p.name, f"{ruta_p.parent.name} {ruta_p.name}", alias):
+                if not nombre:
+                    continue
                 n = desktop._norm(nombre)
                 valor = 1.0 if n == q else difflib.SequenceMatcher(None, q.replace(" ", ""), n.replace(" ", "")).ratio()
+                # «la tienda» -> «tienda-dolores»: todas las palabras de la consulta están en el nombre.
+                if valor < 0.85 and len(q) >= 4 and set(q.split()) <= set(n.split()):
+                    valor = 0.86 if nombre == ruta_p.name else 0.85  # mejor en su propio nombre que en la carpeta padre
                 if valor > puntos:
                     mejor, puntos = ruta_p, valor
         carpeta = mejor if puntos >= 0.8 else desktop.find_folder(consulta)
@@ -235,6 +243,42 @@ def find_project(consulta: str) -> Project:
     if proyecto is None:
         raise LookupError(f"'{carpeta}' no parece un proyecto (no tiene package.json, .csproj, requirements.txt…).")
     return proyecto
+
+
+# Orden: las más concretas primero («corre las pruebas de X» es probar, no arrancar).
+_ACCIONES = (
+    (r"(?:corre|pasa|ejecuta|lanza) (?:las |los )?(?:pruebas|tests?) (?:de|del|a)|prueba|probar|testea", "probar"),
+    (r"instala(?:le)? (?:las )?dependencias (?:de|del|a)|instala", "instalar"),
+    (r"compila|compilar|construye|buildea|haz (?:el )?build( de)?", "compilar"),
+    (r"arranca|arrancar|levanta|levantar|inicia|iniciar|corre|correr|ejecuta|ejecutar|lanza|abre el servidor de|pon a correr",
+     "ejecutar"),
+)
+PROJECT_ACTION_RE = re.compile(
+    r"^(?:oye[, ]+)?(?:por favor[, ]+)?(?:jotape[, ]+)?(?P<verbo>" + "|".join(p for p, _ in _ACCIONES) + r")\s+"
+    r"(?:(?:el|la|los|las|mi|mis)\s+)?(?:proyecto|app|aplicacion|pagina|programa|bot)?\s*(?:de\s+(?:la\s+|el\s+)?)?"
+    r"(?P<nombre>[^?¿!]+?)[\s.!?]*$",
+    re.IGNORECASE,
+)
+
+
+def project_action(texto: str) -> Optional[Tuple["Project", str]]:
+    """«Arranca la tienda de dolores» -> (proyecto, 'ejecutar'). None si no es eso o no se reconoce el proyecto.
+
+    Solo con un proyecto reconocido con confianza y una acción que ese proyecto sabe hacer."""
+    from core.voice import normalize
+
+    plano = normalize(texto)
+    if " y " in f" {plano} " or len(plano.split()) > 9:
+        return None  # pide más cosas: mejor que lo resuelva el modelo
+    m = PROJECT_ACTION_RE.match(plano)
+    if not m:
+        return None
+    accion = next(a for patron, a in _ACCIONES if re.fullmatch(patron, m.group("verbo")))
+    try:
+        proyecto = find_project(m.group("nombre"))
+    except LookupError:
+        return None
+    return (proyecto, accion) if accion in proyecto.comandos else None
 
 
 def as_dict(p: Project) -> dict:

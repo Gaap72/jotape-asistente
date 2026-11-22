@@ -63,6 +63,9 @@ async def ejecutar_turno(agente: Any, entrada: str) -> str:
             cerrar_linea()
             print(f"\n❌ {evento['message']}\n")
             respuesta = "Hubo un error: " + evento["message"]
+        elif tipo == "retry":
+            cerrar_linea()
+            print(f"\n  🔁 {evento['message']}")
         elif tipo == "cancelled":
             cerrar_linea()
             print("\n⚠️  Cancelado.\n")
