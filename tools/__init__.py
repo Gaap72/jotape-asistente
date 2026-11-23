@@ -38,6 +38,7 @@ from .timers import cancelar_temporizadores, poner_temporizador, ver_temporizado
 from .watchers import quitar_vigilancia, repetir_comando, ver_vigilancias, vigilar_carpeta
 from .projects import info_proyecto, ver_proyectos
 from .maintenance import hacer_respaldo, ver_respaldos, ver_uso
+from .learned import actualizar_indice, olvidar_aprendido, ver_lo_aprendido
 from .git_helper import hacer_commit, ver_cambios_git
 from .history import buscar_historial
 from .memory import (

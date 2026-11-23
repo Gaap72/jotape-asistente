@@ -222,6 +222,34 @@ function pintarPanel(d) {
     lista.appendChild(item(`<div class="t"><b>${esc(r.texto)}</b><small>${r.repite ? "🔁 " : ""}${esc(r.descripcion)}</small></div>`,
       null, async () => { if (!confirm("¿Borrar este recordatorio?")) return; await fetch(`/api/recordatorios/${r.id}`, { method: "DELETE", headers: H }); refrescarPanel(); }, "Borrar"));
   }
+  pintarAprendido(lista, ++pinturaPanel);
+}
+// Lo que JotaPe aprendió de tareas ya hechas (atajos ⚡) y el índice de tus archivos.
+let pinturaPanel = 0;
+async function pintarAprendido(lista, yo) {
+  let d;
+  try { d = await (await fetch("/api/aprendido")).json(); } catch (e) { return; }
+  if (yo !== pinturaPanel || tab !== "panel") return;  // ya se repintó el panel mientras tanto
+  const ix = d.indice || {};
+  const hace = ix.actualizado ? Math.max(0, Math.round((Date.now() / 1000 - ix.actualizado) / 60)) : null;
+  seccion(lista, "Tus archivos", ix.apagado ? "Índice apagado (FILE_INDEX=false)." : "");
+  if (!ix.apagado) {
+    const estadoIx = ix.listo ? `${ix.archivos} archivos (${ix.documentos} PDF/Word), revisado hace ${hace} min`
+                              : "Creando el índice… (la primera vez tarda 1-2 min)";
+    lista.appendChild(item(`<span class="dot ${ix.listo ? "ok" : "run"}"></span><div class="t"><b>${esc(estadoIx)}</b><small>Clic para revisar ahora · búscalo con «dónde está…»</small></div>`,
+      async () => { await fetch("/api/indice/actualizar", { method: "POST", headers: H }); toast({ titulo: "Índice", hora: "", mensaje: "Revisando tus carpetas…" }); }));
+  }
+  const atajos = d.atajos || [], apps = Object.entries(d.alias_apps || {});
+  seccion(lista, `Aprendido (${atajos.length + apps.length})`,
+          atajos.length + apps.length ? "" : (d.memoria_activa ? "Aún nada. Lo que le pidas y salga bien, lo repetirá más rápido." : "Memoria de tareas apagada (TASK_MEMORY=false)."));
+  for (const a of atajos) {
+    lista.appendChild(item(`<span class="dot ${a.activo ? "ok" : "run"}"></span><div class="t"><b>⚡ ${esc(a.plantilla)}</b><small>${esc(a.herramienta)} · ${a.exitos} bien${a.fallos ? `, ${a.fallos} mal` : ""} · usado ${a.usos} veces${a.activo ? "" : " · aún solo la misma frase"}</small></div>`,
+      null, async () => { if (!confirm(`¿Olvidar «${a.plantilla}»?`)) return; await fetch(`/api/aprendido/${a.id}`, { method: "DELETE", headers: H }); refrescarPanel(); }, "Olvidar"));
+  }
+  for (const [k, v] of apps) {
+    lista.appendChild(item(`<div class="t"><b>«${esc(k)}» = ${esc(v)}</b><small>app aprendida de una corrección</small></div>`,
+      null, async () => { if (!confirm(`¿Olvidar que «${k}» es ${v}?`)) return; await fetch(`/api/aprendido/app/${encodeURIComponent(k)}`, { method: "DELETE", headers: H }); refrescarPanel(); }, "Olvidar"));
+  }
 }
 async function abrirSalida(id) {
   salidaId = id; $("salida").showModal();
@@ -359,7 +387,7 @@ async function enviar(texto) {
           if (!actual) { actual = burbuja("assistant", ""); acumulado = ""; }
           acumulado += e.text; actual.innerHTML = md(acumulado); actual.scrollIntoView({ block: "end" });
         } else if (e.type === "tool_call") {
-          actual = null; burbuja("tool", `🔧 ${esc(e.tool)} ${esc(JSON.stringify(e.arguments))}`);
+          actual = null; burbuja("tool", `${e.aprendido ? "⚡ (atajo aprendido)" : "🔧"} ${esc(e.tool)} ${esc(JSON.stringify(e.arguments))}`);
         } else if (e.type === "tool_result") {
           const r = e.result || {}; const txt = r.error ? "❌ " + r.error : "✅ " + JSON.stringify(r.result ?? r).slice(0, 300);
           burbuja("tool", esc(txt));

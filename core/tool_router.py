@@ -34,7 +34,8 @@ AUTORUN_TOOLS = frozenset({
     "listar_ventanas", "list_files", "read_file", "file_reader", "glob_files", "grep_files", "buscar_en_documentos",
     "ver_proyectos", "info_proyecto", "ver_cambios_git", "ver_tareas", "ver_salida_tarea", "ver_vigilancias",
     "ver_recordatorios", "ver_temporizadores", "ver_notas", "ver_uso", "ver_respaldos", "hacer_respaldo",
-    "buscar_memoria", "buscar_historial", "ejecutar_comando", "poner_temporizador", "pulsar_atajo",
+    "buscar_memoria", "buscar_historial", "ejecutar_comando", "poner_temporizador", "pulsar_atajo", "buscar_en_mi_pc",
+    "ver_lo_aprendido",
 })
 
 ROUTER_PROMPT: str = (
@@ -53,11 +54,12 @@ ROUTER_PROMPT: str = (
     '- «levanta el proyecto de la página» -> {"llamadas": [{"herramienta": "info_proyecto", "argumentos": {"proyecto": "página"}}]}\n'
     '- «ya mandé los cambios a github?» -> {"llamadas": [{"herramienta": "ver_cambios_git", "argumentos": {}}]}\n'
     '- «bájale tantito al volumen» -> {"llamadas": [{"herramienta": "pulsar_atajo", "argumentos": {"atajo": "volume down"}}]}\n'
+    '- «dónde dejé el ensayo de ética» -> {"llamadas": [{"herramienta": "buscar_en_mi_pc", "argumentos": {"texto": "ensayo ética"}}]}\n'
     '- «qué es una API» -> {"llamadas": []}\n'
     "Pautas: arrancar, compilar, probar o instalar un proyecto = info_proyecto (da el comando); abrir_en_aplicacion "
     "es solo para abrir una carpeta en un editor. «Subir» o «mandar» cambios = git, no respaldos. Volumen, pausa o "
     "siguiente canción = pulsar_atajo, nunca ejecutar_comando. Leer un archivo concreto (un README, un .py) = "
-    "read_file; buscar_en_documentos es solo para buscar una palabra dentro de PDF y Word. «Pendientes», «qué "
+    "read_file; buscar_en_documentos es solo para buscar una palabra dentro de PDF y Word. buscar_en_mi_pc es SOLO para encontrar un archivo sin saber dónde está («dónde está mi…», «en qué archivo puse…»); ver o enseñar lo que hay en una carpeta («mis descargas», «la carpeta de X») = list_files.«Pendientes», «qué "
     "tengo para…» = ver_recordatorios. «Qué cambié/moví/modifiqué en <proyecto>» = ver_cambios_git. Pedir ideas, "
     "consejos o explicaciones = lista vacía.\n\n"
     "CATÁLOGO:\n"
@@ -126,16 +128,20 @@ def parse_answer(texto: str, tools: Iterable[Dict[str, Any]]) -> List[RoutedCall
 
 
 async def route(client: Any, model: str, tools: List[Dict[str, Any]], peticion: str, contexto: str = "",
-                keep_alive: Optional[str] = None) -> Optional[List[RoutedCall]]:
-    """Llamadas que propone el modelo para la petición. None si el enrutador falló (se usa el plan B)."""
+                keep_alive: Optional[str] = None, conocimiento: str = "") -> Optional[List[RoutedCall]]:
+    """Llamadas que propone el modelo para la petición. None si el enrutador falló (se usa el plan B).
+
+    `conocimiento`: lo que hay en la PC (nombres de proyectos…), para entender «el de la tienda»."""
     import asyncio
 
     usuario = (f"Lo último que se habló:\n{contexto}\n\n" if contexto else "") + f"Petición: {peticion}"
+    # Va en el system, después del catálogo: junto a la petición distraía de «lo último que se habló» («ciérralo»).
+    sistema = ROUTER_PROMPT + build_catalog(tools) + (f"\n\nEn esta PC: {conocimiento}" if conocimiento else "")
     extra: Dict[str, Any] = {"keep_alive": keep_alive} if keep_alive else {}
     try:
         respuesta = await asyncio.wait_for(client.chat.completions.create(
             model=model, temperature=0, max_tokens=ROUTER_MAX_TOKENS, stream=False,
-            messages=[{"role": "system", "content": ROUTER_PROMPT + build_catalog(tools)},
+            messages=[{"role": "system", "content": sistema},
                       {"role": "user", "content": usuario}],
             **({"extra_body": extra} if extra else {}),
         ), timeout=ROUTER_TIMEOUT)

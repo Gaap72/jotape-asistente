@@ -11,10 +11,12 @@ Control del escritorio de Windows (core/desktop.py).
 
 import ctypes
 import difflib
+import json
 import logging
 import os
 import re
 import shutil
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -47,6 +49,49 @@ BUILTIN_ALIASES: Dict[str, str] = {"notepad": "Bloc de notas", "notas": "Bloc de
                                    "archivos": "Explorador de archivos", "ajustes": "Configuración", "cmd": "Símbolo del sistema"}
 
 _index_cache: Tuple[float, Dict[str, Union[Path, str]]] = (0.0, {})
+# La lista de apps se guarda en disco: leerla de Windows cuesta ~3 s (Get-StartApps), del archivo, milisegundos.
+# Al arrancar se usa la guardada y se vuelve a leer la de Windows en segundo plano.
+APPS_CACHE_FILE: Path = Path(__file__).resolve().parent.parent / "data" / "indice_apps.json"
+APPS_CACHE_MAX_AGE: float = 7 * 24 * 3600
+_refresco_en_curso = threading.Event()
+
+
+def _save_apps(indice: Dict[str, Union[Path, str]]) -> None:
+    try:
+        APPS_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        datos = {"guardado": time.time(),
+                 "apps": {n: (["ruta", str(v)] if isinstance(v, Path) else ["texto", v]) for n, v in indice.items()}}
+        tmp = APPS_CACHE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, APPS_CACHE_FILE)
+    except OSError as exc:
+        logger.debug("No se pudo guardar la lista de apps: %s", exc)
+
+
+def _load_apps() -> Optional[Dict[str, Union[Path, str]]]:
+    try:
+        datos = json.loads(APPS_CACHE_FILE.read_text(encoding="utf-8"))
+        if time.time() - float(datos.get("guardado", 0)) > APPS_CACHE_MAX_AGE:
+            return None
+        return {n: (Path(v) if t == "ruta" else v) for n, (t, v) in datos["apps"].items()} or None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _refresh_in_background() -> None:
+    if _refresco_en_curso.is_set():
+        return
+    _refresco_en_curso.set()
+
+    def trabajo() -> None:
+        try:
+            app_index(refresh=True)
+        except Exception as exc:
+            logger.debug("No se pudo releer la lista de apps: %s", exc)
+        finally:
+            _refresco_en_curso.clear()
+
+    threading.Thread(target=trabajo, name="indice-apps", daemon=True).start()
 
 
 def _norm(texto: str) -> str:
@@ -128,6 +173,12 @@ def app_index(refresh: bool = False) -> Dict[str, Union[Path, str]]:
     momento, indice = _index_cache
     if indice and not refresh and time.monotonic() - momento < INDEX_TTL_SECONDS:
         return indice
+    if not indice and not refresh:
+        guardado = _load_apps()
+        if guardado:
+            _index_cache = (time.monotonic(), guardado)
+            _refresh_in_background()  # por si instalaste o quitaste algo desde la última vez
+            return guardado
     nuevo: Dict[str, Union[Path, str]] = {}
     for carpeta in _shortcut_dirs():
         for ruta in carpeta.rglob("*"):
@@ -152,6 +203,7 @@ def app_index(refresh: bool = False) -> Dict[str, Union[Path, str]]:
         if n not in vistos and not any(p in palabras for p in n.split() if len(p) >= 4):
             nuevo.setdefault(nombre, Path(exe))
     _index_cache = (time.monotonic(), nuevo)
+    _save_apps(nuevo)
     return nuevo
 
 
@@ -228,6 +280,11 @@ def find_apps(consulta: str, limit: int = 5, _reintento: bool = False) -> List[T
     alias = {_norm(k): v for k, v in BUILTIN_ALIASES.items()}
     if q in alias:
         return [(alias[q], 1.0)]
+    from core import task_memory
+
+    aprendida = task_memory.app_alias(q)  # p. ej. «tims» -> Microsoft Teams, aprendido cuando lo corregiste
+    if aprendida and aprendida in app_index():
+        return [(aprendida, 1.0)]
     consultas = [q, *(_norm(s) for s in APP_SYNONYMS.get(q, ()))]
     resultados = []
     for nombre in app_index():

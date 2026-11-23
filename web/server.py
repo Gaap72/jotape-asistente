@@ -351,6 +351,39 @@ def create_app(session: Optional[WebSession] = None) -> Flask:
         except LookupError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 404
 
+    @app.get("/api/aprendido")
+    def aprendido():
+        """Atajos de la memoria de tareas, apps aprendidas y estado del índice de archivos."""
+        from core import file_index, task_memory
+
+        datos = task_memory.list_learned()
+        return jsonify({"atajos": datos["atajos"][:50], "alias_apps": datos["alias_apps"],
+                        "memoria_activa": settings.task_memory,
+                        "indice": file_index.stats() if settings.file_index else {"listo": False, "apagado": True}})
+
+    @app.delete("/api/aprendido/<int:ident>")
+    def olvidar_atajo(ident: int):
+        from core import task_memory
+
+        n = task_memory.forget(ident)
+        return jsonify({"ok": bool(n)}), (200 if n else 404)
+
+    @app.delete("/api/aprendido/app/<path:alias>")
+    def olvidar_alias(alias: str):
+        from core import task_memory
+
+        n = task_memory.forget(alias=alias)
+        return jsonify({"ok": bool(n)}), (200 if n else 404)
+
+    @app.post("/api/indice/actualizar")
+    def actualizar_indice():
+        from core import file_index
+
+        if not settings.file_index:
+            return jsonify({"ok": False, "error": "El índice está apagado (FILE_INDEX=false)."}), 400
+        threading.Thread(target=file_index.update, name="indice-manual", daemon=True).start()
+        return jsonify({"ok": True})
+
     @app.delete("/api/vigilancias/<int:ident>")
     def quitar_vigilancia(ident: int):
         from core import watchers

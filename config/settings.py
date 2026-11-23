@@ -76,6 +76,8 @@ class Settings:
     voice_notify: bool = True
     quick_actions: bool = True
     tool_router: bool = True  # el modelo elige qué herramientas hacen falta (frases vagas)
+    file_index: bool = True  # índice de tus archivos en data/indice.db (búsquedas instantáneas)
+    task_memory: bool = True  # recuerda cómo resolvió peticiones ya hechas y las repite sin pensar
     voice_reply: bool = True
     voice_stt_model: str = "models/whisper-small"
     voice_wake_model: str = "models/whisper-base"
@@ -117,6 +119,8 @@ class Settings:
             voice_notify=_parse_bool(os.getenv("VOICE_NOTIFY", "true")),
             quick_actions=_parse_bool(os.getenv("QUICK_ACTIONS", "true")),
             tool_router=_parse_bool(os.getenv("TOOL_ROUTER", "true")),
+            file_index=_parse_bool(os.getenv("FILE_INDEX", "true")),
+            task_memory=_parse_bool(os.getenv("TASK_MEMORY", "true")),
             voice_stt_model=os.getenv("VOICE_STT_MODEL", "models/whisper-small"),
             voice_wake_model=os.getenv("VOICE_WAKE_MODEL", "models/whisper-base"),
             voice_stt_device=os.getenv("VOICE_STT_DEVICE", "auto").strip().lower(),

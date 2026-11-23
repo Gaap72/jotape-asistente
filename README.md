@@ -144,6 +144,20 @@ JotaPe conoce tus carpetas (`ALLOWED_DIRS`) y puede usar los programas del equip
 | «haz un respaldo de mis datos», «¿qué respaldos tengo?» | **Respaldo:** se hace solo una vez al día en `Documentos\JotaPe-respaldos` (memoria, notas, recordatorios, vigilancias, rutinas, voz, chats; nunca el `.env`) y se guardan los 14 últimos |
 | «¿cuánto he usado JotaPe esta semana y qué errores hubo?» o el botón **📊 Uso** | **Uso:** peticiones por día, respuesta típica, herramientas más usadas con sus fallos y errores recientes, sacado de `logs/agente.log` |
 
+## Conoce tu PC y aprende de lo que ya hizo
+
+| Dices o escribes | Hace |
+| --- | --- |
+| «¿dónde dejé el ensayo de ética?», «en qué archivo puse calcular_promedio» | **Índice de tus archivos:** busca al instante por nombre o por lo que dicen dentro (PDF, Word, notas, código) en Programacion, Documentos, Descargas y Escritorio |
+| «abre teams» (2.ª o 3.ª vez), «qué proyectos tengo» (otra vez) | **Memoria de tareas:** lo que ya salió bien se repite al momento con un atajo ⚡, sin volver a pensar qué herramienta usar |
+| «abre tims» → «la de Microsoft Teams» | Aprende de tus correcciones: la próxima vez «tims» ya es Teams |
+| «¿qué has aprendido?», «olvida el atajo 3», «actualiza el índice» | Ver y borrar lo aprendido, o revisar tus carpetas ya (también en la pestaña **Panel**) |
+
+- **Índice** (`data/indice.db`, SQLite con búsqueda de texto completo; `FILE_INDEX`): se crea solo en segundo plano la primera vez (1-2 min con ~3000 archivos y 100 PDF/Word) y después se revisa cada 5 minutos releyendo solo lo que cambió (~0,3 s). No entran `node_modules`, `venv`, compilados, carpetas ocultas, archivos con secretos (`.env`, claves) ni los datos de JotaPe (chats, memoria). Lo que JotaPe escribe, mueve o borra se refleja al momento. `buscar_en_documentos` sin carpeta ya busca en todas tus carpetas, y `glob_files` y encontrar un archivo por su nombre usan el índice (milisegundos).
+- **Lo que hay en tu PC en el prompt:** JotaPe y el enrutador saben los nombres de tus proyectos y cuántos archivos tienes, así entienden «el de la tienda» sin buscarlo.
+- **Lista de apps guardada** (`data/indice_apps.json`): al arrancar se usa la guardada (milisegundos en vez de ~3 s) y se relee la de Windows en segundo plano.
+- **Memoria de tareas** (`data/aprendido.json`; `TASK_MEMORY`): cuando una petición sale bien con UNA herramienta segura se guarda su forma, con huecos para lo que cambia («abre {nombre}», «pon algo de {termino_busqueda}»). La misma frase se repite tras 1 vez bien; una forma con huecos, tras 2. Nunca aprende comandos (`ejecutar_comando`) ni respaldos. Si un atajo falla, se sigue el camino normal, y si falla a menudo se borra solo. Si la herramienta ya da la respuesta («Abierta 'Microsoft Teams'.»), contesta sin esperar al modelo.
+
 `python main.py --respaldo` hace un respaldo al momento y `python main.py --restaurar <archivo.zip>` vuelve a uno (antes guarda el estado actual como respaldo «antes-de-restaurar»).
 
 ## Memoria
@@ -266,6 +280,7 @@ El log está en `logs/agente.log`: cada mensaje, cada herramienta usada con sus 
 - **Streaming:** la respuesta aparece mientras se genera.
 - **Menos herramientas por petición:** las de GitHub y multimedia solo se envían si el mensaje las menciona (≈1500 tokens en vez de ≈2700).
 - `MAX_TOKENS` limita la longitud de cada respuesta y se reserva dentro de la ventana de contexto.
+- **Atajos aprendidos y respuesta directa:** lo ya resuelto se repite sin enrutador ni modelo para decidir, y abrir apps, poner música o pulsar teclas responden sin esperar al modelo (ver «Conoce tu PC y aprende de lo que ya hizo»).
 
 ## Seguridad
 

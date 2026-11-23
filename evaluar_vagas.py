@@ -48,7 +48,7 @@ CASOS: List[Tuple[Union[str, Sequence[str]], Set[str]]] = [
     ("acuérdate de que prefiero respuestas cortas", {"recordar"}),
     # pantalla, documentos, git
     ("qué estoy viendo", {"leer_pantalla"}),
-    ("qué decía mi tarea de árboles sobre el inorden", {"read_file", "file_reader", "buscar_en_documentos", "grep_files", "glob_files"}),
+    ("qué decía mi tarea de árboles sobre el inorden", {"read_file", "file_reader", "buscar_en_documentos", "grep_files", "glob_files", "buscar_en_mi_pc"}),
     ("busca en mis pdfs lo de oauth", {"buscar_en_documentos"}),
     ("qué le moví hoy a jotape", {"ver_cambios_git"}),
     ("ya subí todo lo de jotape?", {"ver_cambios_git"}),

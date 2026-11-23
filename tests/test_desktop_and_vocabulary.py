@@ -157,7 +157,7 @@ def indice_real(monkeypatch, tmp_path):
 
 
 def test_incluye_apps_de_la_store_sin_acceso_directo(indice_real):
-    assert indice_real["Microsoft Teams"] == "shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"
+    assert indice_real["Microsoft Teams"] == r"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"
     assert isinstance(indice_real["Google Chrome"], Path)  # el acceso .lnk gana a la entrada del menú
     assert "Uninstall Node.js" not in indice_real
     # Programas registrados solo si no están ya con su nombre de verdad.
@@ -176,7 +176,7 @@ def test_abre_apps_de_la_store_por_su_appid(indice_real, monkeypatch):
     lanzados = []
     monkeypatch.setattr(desktop.os, "startfile", lambda destino: lanzados.append(destino), raising=False)
     assert desktop.open_app("teams") == "Microsoft Teams"
-    assert lanzados == ["shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"]
+    assert lanzados == [r"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams"]
     assert desktop.shortcut_target(indice_real["Microsoft Teams"]) is None  # no se le puede pasar una carpeta
 
 

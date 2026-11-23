@@ -73,8 +73,15 @@ def locate(path: str) -> str:
 def find_file(nombre: str, max_archivos: int = 60000) -> Optional[Path]:
     """Un archivo por su nombre dentro de las carpetas permitidas: igual, o con el mismo nombre y otra extensión
     («Documentacion_UTM.md» encuentra «Documentacion_UTM.docx»). Prefiere documentos y el más reciente."""
+    from core import file_index
     from core.security import allowed_dirs
 
+    if file_index.ready():  # índice: milisegundos en vez de recorrer todas las carpetas
+        candidatos_indice = file_index.find_by_name(nombre)
+        if candidatos_indice:
+            prioridad = {".docx": 0, ".pdf": 1, ".md": 2, ".txt": 3}
+            exactos = [c for c in candidatos_indice if c.name.lower() == Path(nombre).name.lower()]
+            return min(exactos or candidatos_indice, key=lambda p: prioridad.get(p.suffix.lower(), 9))
     buscado = Path(nombre)
     exacto, por_nombre = [], []
     vistos = 0
@@ -207,11 +214,14 @@ def buscar_en_documentos(texto: str, carpeta: str = "") -> Dict[str, Any]:
 
     Args:
         texto: Palabra o frase a buscar.
-        carpeta: Carpeta donde buscar (ruta o nombre aproximado); vacío = ~/Documents.
+        carpeta: Carpeta donde buscar (ruta o nombre aproximado); vacío = en todas tus carpetas.
     """
-    from core import documents
+    from core import documents, file_index
 
-    base = resolve(locate(carpeta)) if carpeta.strip() else Path.home() / "Documents"
+    base = resolve(locate(carpeta)) if carpeta.strip() else None
+    if (base is None and file_index.ready()) or (base is not None and file_index.covers(base)):
+        return _buscar_documentos_indice(texto, base)
+    base = base or Path.home() / "Documents"
     resultados: List[str] = []
     revisados = 0
     for ruta in walk_files(base):
@@ -241,6 +251,71 @@ def buscar_en_documentos(texto: str, carpeta: str = "") -> Dict[str, Any]:
     return datos
 
 
+def _ruta_corta(ruta: str, base: Optional[Path]) -> str:
+    """«~/Programacion/…» en vez de la ruta completa: más corta para el modelo y read_file la entiende."""
+    try:
+        return "~/" + Path(ruta).relative_to(Path.home()).as_posix()
+    except ValueError:
+        return ruta
+
+
+def _buscar_documentos_indice(texto: str, base: Optional[Path]) -> Dict[str, Any]:
+    """buscar_en_documentos desde el índice: sin abrir ningún PDF (el texto ya está guardado)."""
+    from core import documents, file_index
+
+    candidatos = file_index.search(texto, carpeta=base, limite=DOCS_MAX_FILES, solo_contenido=True,
+                                   extensiones=documents.DOC_SUFFIXES)
+    exactos: List[tuple] = []
+    parecidos: List[str] = []
+    for c in candidatos:
+        trozos = documents.find_sections(file_index.text_of(c["ruta"]), texto, contexto=0, maximo=20)
+        if trozos:
+            primera = " ".join(trozos[0].split(": ", 1)[-1].split())[:160]
+            veces = f"{len(trozos)}{'+' if len(trozos) == 20 else ''}"
+            exactos.append((len(trozos), f"{_ruta_corta(c['ruta'], base)} ({veces} veces): «{primera}»"))
+        elif c["fragmento"]:
+            parecidos.append(f"{_ruta_corta(c['ruta'], base)} (tiene las palabras, no la frase junta): {c['fragmento'][:160]}")
+    exactos.sort(key=lambda e: -e[0])
+    lineas = [l for _, l in exactos] or parecidos
+    datos = counted(lineas[:DOCS_MAX_LISTED], "coincidencias")
+    if len(lineas) > DOCS_MAX_LISTED:
+        datos["aviso_lista"] = f"Hay {len(lineas)} documentos con coincidencias; se muestran los {DOCS_MAX_LISTED} mejores."
+    datos["donde"] = str(base) if base else "todas tus carpetas"
+    datos["siguiente_paso"] = "Para ver qué dice uno en detalle, usa read_file con su ruta y 'buscar'."
+    return datos
+
+
+@tool
+def buscar_en_mi_pc(texto: str, tipo: str = "") -> Dict[str, Any]:
+    """Busca al instante en TODO lo que tienes (Programacion, Documentos, Descargas, Escritorio): archivos por su nombre o por lo que dicen dentro (documentos, PDF, Word, código, notas). Úsala para «dónde está…», «encuentra mi…», «en qué archivo puse…»; para ver lo que hay en una carpeta usa list_files.
+
+    Args:
+        texto: Palabras del nombre del archivo o de algo que diga dentro.
+        tipo: Opcional: 'documentos', 'codigo', 'imagenes', 'videos', 'audio', 'presentaciones', 'hojas' o una extensión como 'pdf'.
+    """
+    from core import file_index
+
+    if not file_index.ready():
+        encontrado = find_file(texto.strip()) if "." in texto else None
+        aviso = "El índice de tus archivos aún se está creando (la primera vez tarda 1-2 minutos)."
+        if encontrado is not None:
+            return {"total": 1, "resultados": [str(encontrado)], "aviso": aviso}
+        return {"total": 0, "resultados": [], "aviso": aviso + " Mientras, usa glob_files o grep_files en una carpeta."}
+    resultados = file_index.search(texto, tipo=tipo, limite=DOCS_MAX_LISTED)
+    lineas = []
+    for r in resultados:
+        ruta = _ruta_corta(r["ruta"], None)
+        if r["en_nombre"] and not r["fragmento"]:
+            lineas.append(f"{ruta}")
+        else:
+            lineas.append(f"{ruta}: {r['fragmento'][:180]}" if r["fragmento"] else ruta)
+    datos = counted(lineas, "resultados")
+    datos["siguiente_paso"] = ("Para leer uno usa read_file con su ruta (y 'buscar' para ir al trozo); para abrirlo "
+                               "en su programa, abrir_en_aplicacion.") if lineas else \
+        "No hay nada con esas palabras. Prueba con otras o con parte del nombre."
+    return datos
+
+
 @tool
 def glob_files(pattern: str, root: str = ".") -> Dict[str, Any]:
     """Busca archivos por patrón de nombre (p. ej. '*.py') dentro de una carpeta y sus subcarpetas.
@@ -249,7 +324,13 @@ def glob_files(pattern: str, root: str = ".") -> Dict[str, Any]:
         pattern: Patrón glob, por ejemplo '*.py', 'test_*.txt' o 'src/*.cs'.
         root: Carpeta donde buscar: ruta o nombre aproximado.
     """
+    from core import file_index
+
     full_root = resolve(locate(root))
+    if file_index.covers(full_root):
+        encontrados = file_index.glob(pattern, full_root)
+        if encontrados:
+            return counted(sorted(str(r.relative_to(full_root)) for r in encontrados), "archivos")
     patron = pattern.replace("\\", "/").replace("**/", "")
     con_ruta = "/" in patron
     matches = []
@@ -298,6 +379,13 @@ def grep_files(pattern: str, path: str = ".", include: Optional[str] = None) -> 
 
 
 # ------------------------------------------------------------ escritura
+def _indexar(ruta: Path) -> None:
+    """Lo que JotaPe escribe, mueve o borra se refleja en el índice al momento."""
+    from core import file_index
+
+    file_index.touch(ruta)
+
+
 @tool(confirm=_confirm_write)
 def write_file(path: str, content: str) -> str:
     """Crea o sobrescribe un archivo de texto con el contenido indicado. Crea las carpetas que falten.
@@ -310,6 +398,7 @@ def write_file(path: str, content: str) -> str:
     full_path.parent.mkdir(parents=True, exist_ok=True)
     with open(full_path, "w", encoding="utf-8") as f:
         f.write(content)
+    _indexar(full_path)
     return f"Written {len(content)} characters to {full_path}"
 
 
@@ -324,6 +413,7 @@ def delete_file(path: str) -> str:
     if not full_path.exists():
         raise FileNotFoundError(f"File not found: {path}")
     destino = move_to_trash(full_path)
+    _indexar(full_path)
     return f"Moved {full_path} to {destino}"
 
 
@@ -344,6 +434,7 @@ def copy_file(src: str, dst: str) -> str:
         shutil.copytree(src_path, dst_path, dirs_exist_ok=True)
     else:
         shutil.copy2(src_path, dst_path)
+    _indexar(dst_path)
     return f"Copied {src_path} to {dst_path}"
 
 
@@ -361,4 +452,6 @@ def move_file(src: str, dst: str) -> str:
         raise FileNotFoundError(f"Source not found: {src}")
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(src_path), str(dst_path))
+    _indexar(src_path)
+    _indexar(dst_path)
     return f"Moved {src_path} to {dst_path}"

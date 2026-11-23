@@ -130,6 +130,54 @@ def folders_line() -> str:
             "el comando y le pide permiso (dos veces si es peligroso). No te niegues ni digas que no puedes.")
 
 
+PC_LINE_TTL: float = 300.0
+_pc_line_cache: List[Any] = [0.0, ""]
+
+
+def pc_line() -> str:
+    """Lo que hay en esta PC (proyectos, apps, archivos indexados), para que JotaPe sepa qué tienes sin buscarlo.
+
+    Se calcula como mucho cada 5 min (el prompt se rehace en cada paso del turno)."""
+    import time as _time
+
+    if _time.monotonic() - _pc_line_cache[0] < PC_LINE_TTL and _pc_line_cache[1]:
+        return _pc_line_cache[1]
+    partes = []
+    proyectos = ""
+    try:
+        from core.projects import list_projects
+
+        nombres = [p.nombre for p in list_projects()]
+        if nombres:
+            lista = ", ".join(nombres)
+            proyectos = f"Proyectos ({len(nombres)}): {lista[:600]}{'…' if len(lista) > 600 else ''}."
+            partes.append(proyectos)
+    except Exception as exc:
+        logger.debug("Sin lista de proyectos: %s", exc)
+    try:
+        from core import file_index
+
+        datos = file_index.stats() if settings.file_index else {"archivos": 0}
+        if datos.get("archivos"):
+            partes.append(f"Archivos indexados: {datos['archivos']} ({datos['documentos']} PDF/Word). Para encontrar "
+                          "un archivo por su nombre o por lo que dice dentro usa buscar_en_mi_pc: es instantáneo.")
+    except Exception as exc:
+        logger.debug("Sin índice de archivos: %s", exc)
+    linea = ("Lo que hay en esta PC. " + " ".join(partes)) if partes else ""
+    _pc_line_cache[:] = [_time.monotonic(), linea, proyectos]
+    return linea
+
+
+def projects_line() -> str:
+    """Solo los nombres de tus proyectos (para el enrutador: entender «el de la tienda»)."""
+    pc_line()
+    return _pc_line_cache[2] if len(_pc_line_cache) > 2 else ""
+
+
+def _ok(resultado: Dict[str, Any]) -> bool:
+    return "error" not in resultado
+
+
 def label_external(tool_name: str, result: Dict[str, Any]) -> Dict[str, Any]:
     if tool_name in EXTERNAL_CONTENT_TOOLS and "result" in result:
         return {"aviso": EXTERNAL_CONTENT_NOTICE, **result}
@@ -161,6 +209,7 @@ OPTIONAL_TOOL_GROUPS: Dict[str, re.Pattern[str]] = {
         re.IGNORECASE,
     ),
     "tools.maintenance": re.compile(r"respald|copia de seguridad|backup|\buso\b|estad[ií]stic|errores|cu[aá]nto (?:te )?he usado", re.IGNORECASE),
+    "tools.learned": re.compile(r"aprend|atajo|[ií]ndice|reindex|olvida(?:r)? (?:el|los|lo|todo)", re.IGNORECASE),
     "tools.git_helper": re.compile(r"git|commit|cambios|sube|subir|push|rama|repositorio|github", re.IGNORECASE),
     "tools.watchers": re.compile(
         r"vigil|pendiente de|archivos? nuevos?|av[ií]same (cuando|si)|cada \d+|cada (hora|media|minuto|d[ií]a)|rep[ie]t",
@@ -246,7 +295,16 @@ class Agent:
         # Herramientas usadas en los últimos turnos: siguen disponibles para «ahora otra», «ciérralo»…
         self._recent_tools: "deque[set]" = deque(maxlen=STICKY_TURNS)
         self._forzadas_turno: List[str] = []
+        # Lo que se ejecutó en este turno ({tool, args, ok, origen}) para aprender de lo que salió bien.
+        self._llamadas_turno: List[Dict[str, Any]] = []
+        self._ultimo_resultado: Dict[str, Any] = {}
+        # «abre tims» que no se encontró en el turno anterior: (consulta, opciones que se ofrecieron).
+        self._app_no_encontrada: Optional[tuple] = None
         self.reload_extensions()
+        if settings.file_index:
+            from core import file_index
+
+            file_index.ensure_started()  # índice de tus archivos, al día en segundo plano
 
     # ------------------------------------------------------------------ setup
     @staticmethod
@@ -272,6 +330,7 @@ class Agent:
             self.base_prompt,
             now_line(),
             folders_line(),
+            pc_line(),
             get_memory().prompt_block(),
             self._nota_turno,
             self.load_report.consolidated_docs,
@@ -327,7 +386,8 @@ class Agent:
 
         todas = self.get_tools()
         ruta = await tool_router.route(self.client, self.model, todas, user_input, self._contexto_reciente(),
-                                       settings.keep_alive if ollama_setup.is_ollama(self.base_url) else None)
+                                       settings.keep_alive if ollama_setup.is_ollama(self.base_url) else None,
+                                       conocimiento=projects_line())
         if ruta is None:
             ruta = tool_router.lexical_route(user_input, todas)
         return ruta
@@ -448,6 +508,7 @@ class Agent:
     async def _run_turn(self, user_input: str) -> AsyncGenerator[Dict[str, Any], None]:
         self._cancelled = False
         self._forzadas_turno = []
+        self._llamadas_turno = []
         logger.info("USUARIO: %s", user_input[:500])
         self.context.add_user_message(user_input)
         tools = self.get_tools(self._texto_reciente_usuario())
@@ -529,8 +590,29 @@ class Agent:
 
         # Enrutador: el modelo elige del catálogo completo las herramientas que hacen falta, aunque la
         # petición sea vaga («ponme algo de Milo J»). Se añaden a las disponibles para este turno.
+        # Memoria de tareas: si esta petición ya salió bien antes, se repite tal cual (sin preguntarle al
+        # enrutador ni al modelo qué herramienta usar). Si esta vez falla, se sigue el camino normal.
+        atajo_fallido = False
+        if settings.task_memory and not self._forzadas_turno and not self._nota_turno:
+            from core import task_memory
+
+            encontrado = task_memory.match(user_input)
+            if encontrado is not None:
+                atajo, args_atajo = encontrado
+                logger.info("Atajo aprendido %s: «%s» -> %s %s", atajo["id"], atajo["plantilla"], atajo["herramienta"],
+                            args_atajo)
+                async for evento in self._forced_tool_call(atajo["herramienta"], args_atajo, origen="aprendido"):
+                    yield evento
+                ok = _ok(self._ultimo_resultado)
+                task_memory.report_use(atajo["id"], ok)
+                directa = self._respuesta_directa(atajo["herramienta"]) if ok else None
+                if directa:
+                    yield self._cerrar_turno(user_input, directa, [atajo["herramienta"]])
+                    return
+                atajo_fallido = not ok
+
         ruta: List[str] = []
-        if settings.tool_router and not self._forzadas_turno and not self._nota_turno:
+        if settings.tool_router and not self._nota_turno and (not self._forzadas_turno or atajo_fallido):
             llamadas = await self._route(user_input)
             ruta = [l.nombre for l in llamadas]
             tools += [t for t in self.tools_by_name(ruta) if t not in tools]
@@ -539,8 +621,17 @@ class Agent:
             # resultado). Medido: el modelo pequeño a veces tenía la herramienta y aun así no la usaba.
             for llamada in llamadas:
                 if llamada.autorun:
-                    async for evento in self._forced_tool_call(llamada.nombre, llamada.argumentos):
+                    async for evento in self._forced_tool_call(llamada.nombre, llamada.argumentos, origen="router"):
                         yield evento
+            # «Abre teams», «pon algo de Duki»: el resultado ya es la respuesta; no hace falta esperar al modelo.
+            from core.task_memory import simple_request
+
+            if (len(llamadas) == 1 and llamadas[0].autorun and simple_request(user_input)
+                    and _ok(self._ultimo_resultado)):
+                directa = self._respuesta_directa(llamadas[0].nombre)
+                if directa:
+                    yield self._cerrar_turno(user_input, directa, [llamadas[0].nombre])
+                    return
         usadas_turno: List[str] = list(self._forzadas_turno)
         reintentado = False
 
@@ -615,10 +706,7 @@ class Agent:
                 yield evento
 
             if not tool_calls:
-                logger.info("AGENTE: %s", content[:500])
-                self.context.add_assistant_message(content)
-                self._recent_tools.append(set(usadas_turno))
-                yield {"type": "final", "message": content}
+                yield self._cerrar_turno(user_input, content, usadas_turno)
                 return
 
             usadas_turno += [tc["function"]["name"] for tc in tool_calls]
@@ -631,6 +719,7 @@ class Agent:
                     continue
 
                 nombre = tc["function"]["name"]
+                args = {}
                 try:
                     args = json.loads(tc["function"]["arguments"] or "{}")
                     if not isinstance(args, dict):
@@ -641,22 +730,87 @@ class Agent:
                 else:
                     yield {"type": "tool_call", "tool": nombre, "arguments": args}
                     result = await self.tool_executor.execute(nombre, args, tc["id"])
+                self._llamadas_turno.append({"tool": nombre, "args": args, "ok": _ok(result),
+                                             "origen": "modelo", "resultado": result})
 
                 self.context.add_tool_result(tc["id"], json.dumps(label_external(nombre, result), ensure_ascii=False, default=str))
                 yield {"type": "tool_result", "tool": nombre, "result": result}
 
         yield {"type": "error", "message": "Se alcanzó el límite máximo de iteraciones."}
 
-    async def _forced_tool_call(self, nombre: str, args: Dict[str, Any]) -> AsyncGenerator[Dict[str, Any], None]:
-        """Ejecuta una herramienta como si el modelo la hubiera pedido (queda en el historial igual)."""
+    async def _forced_tool_call(self, nombre: str, args: Dict[str, Any],
+                                origen: str = "regla") -> AsyncGenerator[Dict[str, Any], None]:
+        """Ejecuta una herramienta como si el modelo la hubiera pedido (queda en el historial igual).
+
+        `origen`: «regla» (frase reconocida), «router» (lo eligió el enrutador) o «aprendido» (atajo de la
+        memoria de tareas)."""
         call_id = f"auto_{nombre}"
         self._forzadas_turno.append(nombre)
         llamada = {"id": call_id, "type": "function", "function": {"name": nombre, "arguments": json.dumps(args, ensure_ascii=False)}}
         self.context.add_assistant_message("", [llamada])
-        yield {"type": "tool_call", "tool": nombre, "arguments": args}
+        evento: Dict[str, Any] = {"type": "tool_call", "tool": nombre, "arguments": args}
+        if origen == "aprendido":
+            evento["aprendido"] = True  # la interfaz lo marca con ⚡
+        yield evento
         resultado = await self.tool_executor.execute(nombre, args, call_id)
+        self._ultimo_resultado = resultado
+        self._llamadas_turno.append({"tool": nombre, "args": args, "ok": _ok(resultado), "origen": origen,
+                                     "resultado": resultado})
         self.context.add_tool_result(call_id, json.dumps(label_external(nombre, resultado), ensure_ascii=False, default=str))
         yield {"type": "tool_result", "tool": nombre, "result": resultado}
+
+    def _respuesta_directa(self, nombre: str) -> Optional[str]:
+        """Si la herramienta ya da la respuesta («Abierta 'Microsoft Teams'.»), esa es la respuesta."""
+        from core.task_memory import QUICK_REPLY_TOOLS
+
+        texto = self._ultimo_resultado.get("result")
+        if nombre in QUICK_REPLY_TOOLS and isinstance(texto, str) and texto.strip() and not self._cancelled:
+            return texto.strip()
+        return None
+
+    def _cerrar_turno(self, user_input: str, content: str, usadas: Iterable[str]) -> Dict[str, Any]:
+        logger.info("AGENTE: %s", content[:500])
+        self.context.add_assistant_message(content)
+        self._recent_tools.append(set(usadas))
+        try:
+            self._aprender(user_input)
+        except Exception as exc:  # aprender nunca debe romper la respuesta
+            logger.warning("No se pudo aprender de este turno: %s", exc)
+        return {"type": "final", "message": content}
+
+    def _aprender(self, user_input: str) -> None:
+        """Memoria de tareas: guarda cómo se resolvió la petición si salió bien con una herramienta."""
+        if not settings.task_memory:
+            return
+        from core import task_memory
+
+        llamadas = self._llamadas_turno
+        # Correcciones de apps: «abre tims» no se encontró (te ofreció opciones) y luego abriste una de ellas.
+        apps = [c for c in llamadas if c["tool"] == "abrir_aplicacion"]
+        fallidas = [c for c in apps if not c["ok"]]
+        # Solo si la que abriste estaba entre las opciones que te ofreció (si no, quizá cambiaste de idea).
+        ofrecidas = dict([self._app_no_encontrada] if self._app_no_encontrada else [])
+        ofrecidas.update({str(c["args"].get("nombre", "")): str(c["resultado"].get("error", "")) for c in fallidas})
+        for c in apps:
+            abierta = re.search(r"'([^']+)'", str(c["resultado"].get("result", ""))) if c["ok"] else None
+            if abierta:
+                for consulta, opciones in ofrecidas.items():
+                    if consulta and abierta.group(1) in opciones:
+                        task_memory.learn_app_alias(consulta, abierta.group(1))
+        self._app_no_encontrada = ((str(fallidas[-1]["args"].get("nombre", "")),
+                                    str(fallidas[-1]["resultado"].get("error", ""))) if fallidas else None)
+
+        # Atajos: no se aprende de lo que ya es instantáneo (frases reconocidas) ni de un atajo ya aprendido.
+        if not llamadas or any(c["origen"] in ("regla", "aprendido") for c in llamadas):
+            return
+        buenas = [c for c in llamadas if c["ok"]]
+        if len(buenas) != 1:
+            return
+        buena = buenas[0]
+        # Si antes falló la misma herramienta y luego salió bien (se corrigió sola), se aprende la buena.
+        if any(c["tool"] != buena["tool"] for c in llamadas if not c["ok"]):
+            return
+        task_memory.learn(user_input, buena["tool"], buena["args"])
 
     async def run_sync(self, user_input: str) -> str:
         result = ""

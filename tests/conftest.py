@@ -68,6 +68,21 @@ def datos_temporales(monkeypatch, tmp_path):
     monkeypatch.setattr(jobs, "_loaded", False)
     monkeypatch.setattr(jobs, "_next_id", 1)
     monkeypatch.setenv("BACKUP_DIR", str(tmp_path / "respaldos"))
+    # Índice de archivos, lista de apps guardada y memoria de tareas: en tmp y apagados salvo en sus tests.
+    import core.desktop as desktop
+    import core.file_index as file_index
+    import core.task_memory as task_memory
+
+    monkeypatch.setattr(file_index, "DB_FILE", tmp_path / "indice.db")
+    monkeypatch.setattr(desktop, "APPS_CACHE_FILE", tmp_path / "indice_apps.json")
+    monkeypatch.setattr(task_memory, "LEARNED_FILE", tmp_path / "aprendido.json")
+    monkeypatch.setattr(task_memory, "_cache", (-1.0, {}))
+    monkeypatch.setattr(settings, "file_index", False)
+    monkeypatch.setattr(settings, "task_memory", False)
+    import core.agent as agent_mod
+
+    monkeypatch.setattr(agent_mod, "_pc_line_cache", [0.0, ""])
+    monkeypatch.setattr(agent_mod, "pc_line", lambda: "")
 
 
 @pytest.fixture
