@@ -22,7 +22,7 @@ def recordar(texto: str, categoria: str = "otro") -> str:
     """Guarda un dato para recordarlo en futuras conversaciones. Úsala cuando el usuario pida recordar algo o comparta una preferencia o dato duradero (nombre, rutas, proyectos, gustos).
 
     Args:
-        texto: El dato en una frase corta y autosuficiente, p. ej. 'Sus proyectos están en C:\\Users\\juany\\Programacion'.
+        texto: El dato en una frase corta y autosuficiente, p. ej. 'Sus proyectos están en la carpeta Programacion'.
         categoria: preferencia, dato, proyecto, ruta u otro.
     """
     memoria = get_memory()
